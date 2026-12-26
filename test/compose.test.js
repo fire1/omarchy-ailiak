@@ -51,6 +51,25 @@ assert(plain.forDate === null, "plain text leaves forDate unset so the panel can
 const draft = Compose.parseComposeCommands("prep /draft", today);
 assert(draft.draft === true, "/draft is parsed but the plugin will refuse to create drafts");
 
+const highlighted = Compose.highlightComposeHtml("/title Tea <b>break</b>\nplain /todo", "#169f84");
+assert(highlighted.indexOf("<b>") !== -1, "commands should be bold in the highlight");
+assert(highlighted.indexOf("/title") !== -1, "highlight keeps the command text");
+assert(highlighted.indexOf("<b>break</b>") === -1, "typed markup must not become rich text");
+assert(highlighted.indexOf("&lt;b&gt;break&lt;/b&gt;") !== -1, "typed markup is escaped");
+assert(highlighted.indexOf("/todo") !== -1, "later commands stay highlighted");
+
+assert(Compose.extractHashtags("Take it easy #Life #life #x").join(",") === "life", "hashtags are unique and lowercased");
+assert(Compose.extractGroupTags("file this -shop and +desk").join(",") === "-shop,+desk", "group tags keep their prefix");
+
+const deskTags = Compose.deskTagsFromTasks([
+  { title: "Walk", text: "outside #life", detail: "" },
+  { title: "", text: "buy tea -shop #life", detail: "note #home" },
+]);
+assert(deskTags.hashtags.join(",") === "#life,#home", `desk hashtags: ${deskTags.hashtags.join(",")}`);
+assert(deskTags.groups.join(",") === "-shop", `desk groups: ${deskTags.groups.join(",")}`);
+assert(Compose.commonComposeChips().every((chip) => chip.label.charAt(0) === "/"), "common chips are slash commands");
+assert(Compose.composeHelpCommands().some((chip) => chip.label === "/details"), "help lists /details");
+
 if (failures.length) {
   console.error(failures.join("\n"));
   process.exit(1);

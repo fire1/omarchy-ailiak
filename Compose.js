@@ -204,6 +204,139 @@ function collectBody(source, hits) {
   return chunks.join(" ")
 }
 
+var COMPOSE_HELP_COMMANDS = [
+  { insert: "/title ", label: "/title", helpKey: "help.cmd.title", common: true },
+  { insert: "/help ", label: "/help", helpKey: "help.cmd.help", common: true },
+  { insert: "/details ", label: "/details", helpKey: "help.cmd.details", common: false },
+  { insert: "/todo", label: "/todo", helpKey: "help.cmd.todo", common: true },
+  { insert: "/from ", label: "/from", helpKey: "help.cmd.from", common: false },
+  { insert: "/estimate ", label: "/estimate", helpKey: "help.cmd.estimate", common: true },
+  { insert: "/spent ", label: "/spent", helpKey: "help.cmd.spent", common: false },
+  { insert: "/done", label: "/done", helpKey: "help.cmd.done", common: true }
+]
+
+var HASHTAG_RE = /#([a-zA-Z0-9_]{2,40})/g
+var GROUP_TAG_RE = /(?:^|[\s])([+-])([a-zA-Z0-9_]{2,40})\b/g
+var MAX_DESK_TAGS = 12
+
+function composeHelpCommands() {
+  return COMPOSE_HELP_COMMANDS.slice()
+}
+
+function commonComposeChips() {
+  var out = []
+  for (var i = 0; i < COMPOSE_HELP_COMMANDS.length; i++) {
+    if (COMPOSE_HELP_COMMANDS[i].common) out.push(COMPOSE_HELP_COMMANDS[i])
+  }
+  return out
+}
+
+function cssColor(value) {
+  var s = String(value || "").trim()
+  if (/^#[0-9a-fA-F]{8}$/.test(s)) return "#" + s.slice(3)
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s
+  return "#cacccc"
+}
+
+function richEscape(value) {
+  return String(value == null ? "" : value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/\n/g, "<br/>")
+}
+
+function highlightComposeHtml(raw, accent) {
+  var source = String(raw || "")
+  var color = cssColor(accent)
+  var hits = resolveComposeHits(source)
+  var html = ""
+  var cursor = 0
+
+  function boldCmd(token) {
+    return "<b><font color=\"" + color + "\">" + richEscape(token) + "</font></b>"
+  }
+
+  if (!hits.length) {
+    html = richEscape(source)
+  } else {
+    for (var i = 0; i < hits.length; i++) {
+      var hit = hits[i]
+      if (hit.cmdStart > cursor) html += richEscape(source.slice(cursor, hit.cmdStart))
+      var cmdToken = source.slice(hit.cmdStart, hit.contentStart).replace(/\s+$/, "")
+      var spacing = source.slice(hit.cmdStart + cmdToken.length, hit.contentStart)
+      var value = source.slice(hit.contentStart, hit.valueEnd)
+      html += boldCmd(cmdToken)
+      html += richEscape(spacing)
+      if (value) html += richEscape(value)
+      cursor = Math.max(cursor, hit.valueEnd)
+    }
+    if (cursor < source.length) html += richEscape(source.slice(cursor))
+  }
+
+  return "<pre style=\"margin:0; white-space:pre-wrap;\">" + html + "</pre>"
+}
+
+function extractHashtags(text) {
+  var tags = []
+  var seen = {}
+  var re = new RegExp(HASHTAG_RE.source, "g")
+  var match
+  var source = String(text || "")
+  while ((match = re.exec(source)) !== null) {
+    var tag = String(match[1] || "").toLowerCase()
+    if (!tag || seen[tag]) continue
+    seen[tag] = true
+    tags.push(tag)
+    if (tags.length >= 20) break
+  }
+  return tags
+}
+
+function extractGroupTags(text) {
+  var tags = []
+  var seen = {}
+  var re = new RegExp(GROUP_TAG_RE.source, "g")
+  var match
+  var source = String(text || "")
+  while ((match = re.exec(source)) !== null) {
+    var raw = String(match[1] || "") + String(match[2] || "").toLowerCase()
+    if (!raw || seen[raw]) continue
+    seen[raw] = true
+    tags.push(raw)
+    if (tags.length >= 20) break
+  }
+  return tags
+}
+
+function pushUnique(list, seen, value, limit) {
+  if (!value || seen[value] || list.length >= limit) return
+  seen[value] = true
+  list.push(value)
+}
+
+function deskTagsFromTasks(tasks) {
+  var hashtags = []
+  var groups = []
+  var seenHash = {}
+  var seenGroup = {}
+  var src = Array.isArray(tasks) ? tasks : []
+  for (var i = 0; i < src.length; i++) {
+    var task = src[i] || {}
+    var blob = [task.title, task.text, task.detail].join(" ")
+    var foundHash = extractHashtags(blob)
+    var foundGroup = extractGroupTags(blob)
+    for (var h = 0; h < foundHash.length; h++) {
+      pushUnique(hashtags, seenHash, "#" + foundHash[h], MAX_DESK_TAGS)
+    }
+    for (var g = 0; g < foundGroup.length; g++) {
+      pushUnique(groups, seenGroup, foundGroup[g], MAX_DESK_TAGS)
+    }
+  }
+  return { hashtags: hashtags, groups: groups }
+}
+
 function parseComposeCommands(raw, today) {
   var source = String(raw || "")
   var day = today || todayKey()
@@ -270,6 +403,12 @@ if (typeof module !== "undefined") {
     shiftDateKey: shiftDateKey,
     parseForDateArg: parseForDateArg,
     parseDurationToSeconds: parseDurationToSeconds,
-    parseComposeCommands: parseComposeCommands
+    parseComposeCommands: parseComposeCommands,
+    composeHelpCommands: composeHelpCommands,
+    commonComposeChips: commonComposeChips,
+    highlightComposeHtml: highlightComposeHtml,
+    extractHashtags: extractHashtags,
+    extractGroupTags: extractGroupTags,
+    deskTagsFromTasks: deskTagsFromTasks
   }
 }

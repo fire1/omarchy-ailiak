@@ -38,6 +38,24 @@ The token is stored in `~/.config/ailiak/omarchy-plugin` (mode 0600). The plugin
 | Enter | Add the typed task |
 | Click a task | Mark it done |
 | Show calendar | Browse another day |
+| Help icon | Show command and hashtag help |
+| Mic icon | Start or stop voice input |
+| Language code | Choose the dictation language |
+
+Slash commands in the task field are bold. Under the field, the help icon sits in front of the common commands; click a command to insert it.
+
+Tap the mic and speak, then tap it again to stop. The code beside the mic opens the same language list as ailiak.com. Speech is transcribed locally with Voxtype and written into the task field. Start with the language’s mark word to set fields. In English that is **add**:
+
+- `add title Tea break`
+- `add date tomorrow`
+- `add from friday`
+- `add title Tea break date tomorrow`
+
+In Bulgarian the same fields are `добави заглавие`, `добави дата`, and `добави от`. The plugin rewrites those spoken words into `/title` and `/from` before the task is saved, so the desk stores the same slash commands the website uses.
+
+Skip the mark word to dictate plain text.
+
+English dictation uses the Voxtype model already installed. Another language needs a multilingual Whisper model, for example `voxtype setup --download --model base`. The first recording in that language adds a Voxtype profile named `ailiak-` plus the language code.
 
 Same slash commands as the website, except `/draft`:
 
@@ -62,7 +80,8 @@ When today still has unfinished tasks from earlier days, or open tasks with no d
 ## Requirements
 
 - Omarchy with the shell plugin API
-- Python 3 for `bin/ailiak-mcp`
+- Python 3 for `bin/ailiak-mcp` and `bin/ailiak-voice`
+- Voxtype, for the mic
 - An Ailiak account and a personal Agent token
 
 ## Tests
@@ -71,6 +90,8 @@ When today still has unfinished tasks from earlier days, or open tasks with no d
 node test/compose.test.js
 node test/model.test.js
 node test/helper.test.js
+node test/voice.test.js
+node test/voice-helper.test.js
 ```
 
 ## Remove

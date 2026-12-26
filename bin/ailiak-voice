@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Record one Voxtype dictation and return the transcript as JSON.
+
+The plugin starts and stops the desktop dictation daemon. The transcript is
+written to a runtime file and printed once; it is never typed into the focused
+window, so the panel can rewrite spoken commands before inserting them.
+
+A non-default language is applied through a Voxtype profile for that one
+recording. Spoken field words are rewritten later into slash commands.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+MAX_TEXT = 4000
+TIMEOUT_SEC = 70
+SPEECH_LANGS = (
+    "en", "bg", "de", "es", "fr", "it", "ru", "tr", "el", "ro", "pl", "et", "fi", "hu", "cs",
+)
+MULTILINGUAL_MODELS = ("base", "small", "medium", "large-v3-turbo", "large-v3", "tiny")
+LANG_PATH = Path.home() / ".config" / "ailiak" / "omarchy-plugin-lang"
+
+
+def runtime_dir() -> Path:
+    raw = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return Path(raw)
+
+
+def transcript_path() -> Path:
+    return runtime_dir() / "ailiak-omarchy-voice.txt"
+
+
+def lock_path() -> Path:
+    return runtime_dir() / "ailiak-omarchy-voice.lock"
+
+
+def models_dir() -> Path:
+    raw = os.environ.get("VOXTYPE_MODELS_DIR")
+    if raw:
+        return Path(raw)
+    return Path.home() / ".local" / "share" / "voxtype" / "models"
+
+
+def emit(payload: dict, code: int = 0) -> None:
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    sys.exit(code)
+
+
+def voxtype_bin() -> str:
+    return os.environ.get("AILIAK_VOXTYPE") or "voxtype"
+
+
+def run_voxtype(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [voxtype_bin(), *args],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def voxtype_status() -> str:
+    try:
+        out = run_voxtype(["status"], 5)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return (out.stdout or "").strip().splitlines()[0] if out.stdout else ""
+
+
+def config_get(key: str) -> str:
+    try:
+        out = run_voxtype(["config", "get", key], 5)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if out.returncode != 0:
+        return ""
+    return (out.stdout or "").strip().splitlines()[0] if out.stdout else ""
+
+
+def config_set(key: str, value: str) -> bool:
+    try:
+        out = run_voxtype(["config", "set", key, value], 8)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return out.returncode == 0
+
+
+def read_transcript() -> str:
+    path = transcript_path()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    text = " ".join(text.split())
+    if len(text) > MAX_TEXT:
+        text = text[:MAX_TEXT]
+    return text
+
+
+def clear_files() -> None:
+    for path in (transcript_path(), lock_path()):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def normalize_lang(value: str | None) -> str:
+    lang = str(value or "en").strip().lower()
+    return lang if lang in SPEECH_LANGS else ""
+
+
+def read_saved_lang() -> str:
+    try:
+        raw = LANG_PATH.read_text(encoding="utf-8").strip().lower()
+    except OSError:
+        return "en"
+    return raw if raw in SPEECH_LANGS else "en"
+
+
+def write_saved_lang(lang: str) -> None:
+    LANG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    LANG_PATH.write_text(lang + "\n", encoding="utf-8")
+    os.chmod(LANG_PATH, 0o600)
+
+
+def model_basename(model: str) -> str:
+    name = Path(str(model or "")).name
+    if name.endswith(".bin"):
+        name = name[5:] if name.startswith("ggml-") else name[:-4]
+    return name
+
+
+def english_only_model(model: str) -> bool:
+    return model_basename(model).endswith(".en")
+
+
+def model_installed(name: str) -> bool:
+    base = model_basename(name)
+    if not base:
+        return False
+    folder = models_dir()
+    return (folder / f"ggml-{base}.bin").is_file() or (folder / f"{base}.bin").is_file()
+
+
+def multilingual_model(current: str) -> str:
+    base = model_basename(current)
+    if base and not base.endswith(".en") and model_installed(base):
+        return base
+    for name in MULTILINGUAL_MODELS:
+        if model_installed(name):
+            return name
+    return ""
+
+
+def profile_name(lang: str) -> str:
+    return f"ailiak-{lang}"
+
+
+def ensure_profile(lang: str, model: str) -> bool:
+    name = profile_name(lang)
+    wanted = {
+        f"profiles.{name}.engine": "whisper",
+        f"profiles.{name}.language": lang,
+        f"profiles.{name}.model": model,
+    }
+    for key, value in wanted.items():
+        if config_get(key) == value:
+            continue
+        if not config_set(key, value):
+            return False
+    return True
+
+
+def recording_args(lang: str) -> list[str] | dict:
+    model = config_get("whisper.model") or "base.en"
+    conf_lang = (config_get("whisper.language") or "en").split(",")[0].strip().lower()
+    use_model = model_basename(model) or "base.en"
+    if lang != "en" and english_only_model(use_model):
+        chosen = multilingual_model(use_model)
+        if not chosen:
+            return {"ok": False, "error": "model"}
+        use_model = chosen
+    elif lang != "en" and not model_installed(use_model) and english_only_model(model):
+        chosen = multilingual_model(model)
+        if not chosen:
+            return {"ok": False, "error": "model"}
+        use_model = chosen
+    need_profile = lang != conf_lang or use_model != model_basename(model)
+    if not need_profile:
+        return []
+    if not ensure_profile(lang, use_model):
+        return {"ok": False, "error": "profile"}
+    return ["--profile", profile_name(lang)]
+
+
+def start(lang: str) -> None:
+    if not shutil_which(voxtype_bin()):
+        emit({"ok": False, "error": "missing"}, 1)
+    plan = recording_args(lang)
+    if isinstance(plan, dict):
+        emit(plan, 1)
+    status = voxtype_status()
+    if status and status != "idle":
+        emit({"ok": False, "error": "busy"}, 1)
+    clear_files()
+    path = transcript_path()
+    path.write_text("", encoding="utf-8")
+    os.chmod(path, 0o600)
+    command = [
+        "record",
+        "start",
+        f"--file={path}",
+        "--no-osd",
+        "--no-auto-submit",
+        *plan,
+    ]
+    try:
+        proc = run_voxtype(command, 8)
+    except (OSError, subprocess.TimeoutExpired):
+        clear_files()
+        emit({"ok": False, "error": "start"}, 1)
+    if proc.returncode != 0:
+        clear_files()
+        emit({"ok": False, "error": "start"}, 1)
+    lock_path().write_text(lang, encoding="utf-8")
+    os.chmod(lock_path(), 0o600)
+    emit({"ok": True, "state": "recording", "lang": lang})
+
+
+def shutil_which(name: str) -> bool:
+    from shutil import which
+
+    return which(name) is not None
+
+
+def stop() -> None:
+    if not lock_path().exists():
+        emit({"ok": False, "error": "idle"}, 1)
+    try:
+        proc = run_voxtype(["record", "stop", "--wait", "--json", "--timeout", "60"], TIMEOUT_SEC)
+    except (OSError, subprocess.TimeoutExpired):
+        cancel_daemon()
+        clear_files()
+        emit({"ok": False, "error": "stop"}, 1)
+    text = read_transcript()
+    clear_files()
+    if not text:
+        emit({"ok": False, "error": "empty", "detail": (proc.stdout or "")[:200]}, 1)
+    emit({"ok": True, "text": text})
+
+
+def cancel_daemon() -> None:
+    try:
+        run_voxtype(["record", "cancel"], 5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def cancel() -> None:
+    if lock_path().exists():
+        cancel_daemon()
+    clear_files()
+    emit({"ok": True, "state": "idle"})
+
+
+def lang_op(requested: str | None) -> None:
+    if requested is None:
+        emit({"ok": True, "lang": read_saved_lang()})
+    lang = normalize_lang(requested)
+    if not lang:
+        emit({"ok": False, "error": "lang"}, 1)
+    write_saved_lang(lang)
+    emit({"ok": True, "lang": lang})
+
+
+def main() -> None:
+    op = sys.argv[1] if len(sys.argv) >= 2 else ""
+    extra = sys.argv[2] if len(sys.argv) == 3 else None
+    if len(sys.argv) > 3:
+        emit({"ok": False, "error": "usage"}, 1)
+    if op == "start" and len(sys.argv) in (2, 3):
+        lang = normalize_lang(extra if extra is not None else read_saved_lang())
+        if not lang:
+            emit({"ok": False, "error": "lang"}, 1)
+        start(lang)
+    if op == "stop" and extra is None:
+        stop()
+    if op == "cancel" and extra is None:
+        cancel()
+    if op == "lang" and len(sys.argv) in (2, 3):
+        lang_op(extra)
+    emit({"ok": False, "error": "usage"}, 1)
+
+
+if __name__ == "__main__":
+    main()

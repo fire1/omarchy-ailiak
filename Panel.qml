@@ -7,6 +7,7 @@ import qs.Commons as Commons
 import qs.Ui
 import "Compose.js" as Compose
 import "Model.js" as Model
+import "Voice.js" as Voice
 
 Panel {
   id: root
@@ -21,6 +22,7 @@ Panel {
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   property bool expanded: false
+  property bool composeHelpOpen: false
   property bool hasToken: false
   property string handle: ""
   property string statusText: ""
@@ -37,8 +39,28 @@ Panel {
   property var jobQueue: []
   property string currentOp: ""
   property string pendingPayload: ""
+  property string voicePhase: "idle"
+  property string voiceOp: ""
+  property string pendingVoiceText: ""
+  property int voiceApplySeq: 0
+  property string speechLang: "en"
+  property bool speechLangMenuOpen: false
+  readonly property var speechLangChoices: Voice.speechLangOptions()
+  readonly property var speechPack: Voice.voicePack(speechLang)
+  readonly property string speechLangCode: Voice.speechLangOption(speechLang).code
+  readonly property string speechLangLabel: Voice.speechLangOption(speechLang).label
+  readonly property string speechTomorrow: Voice.voiceHelpDateWord(speechLang, "tomorrow")
+  readonly property string speechFriday: Voice.voiceHelpDateWord(speechLang, "friday")
+  readonly property string voiceHelpText: strings.t("voice.help")
+    .arg(speechPack.mark).arg(speechPack.title).arg(speechPack.date).arg(speechPack.from)
+  readonly property string voiceHelpBody: strings.t("help.voice.body")
+    .arg(speechPack.mark).arg(speechPack.title).arg(speechPack.date).arg(speechPack.from)
+    .arg(speechTomorrow).arg(speechFriday)
 
   readonly property var dayTasks: Model.tasksForDay(allTasks, selectedDay)
+  readonly property var deskTags: Compose.deskTagsFromTasks(allTasks)
+  readonly property var commonComposeChips: Compose.commonComposeChips()
+  readonly property var helpComposeCommands: Compose.composeHelpCommands()
   readonly property var dayMarks: Model.marksByDay(allTasks)
   readonly property var noticeInfo: Model.noticeCounts(allTasks, todayKey)
   readonly property bool showNotice: root.hasToken
@@ -70,23 +92,137 @@ Panel {
     return url
   }
 
+  function voiceHelperPath() {
+    var url = Qt.resolvedUrl("bin/ailiak-voice").toString()
+    if (url.indexOf("file://") === 0) return decodeURIComponent(url.substring(7))
+    return url
+  }
+
+  function voiceErrorText(code) {
+    if (code === "missing") return strings.t("voice.error.missing")
+    if (code === "busy") return strings.t("voice.error.busy")
+    if (code === "empty") return strings.t("voice.error.empty")
+    if (code === "model") return strings.t("voice.error.model")
+    if (code === "profile") return strings.t("voice.error.profile")
+    return strings.t("voice.error.failed")
+  }
+
+  function loadSpeechLang() {
+    if (voiceLangProc.running) return
+    voiceLangOp = "get"
+    voiceLangProc.command = [root.voiceHelperPath(), "lang"]
+    voiceLangProc.running = true
+  }
+
+  function saveSpeechLang(lang) {
+    var next = Voice.isSpeechLangId(lang) ? String(lang) : "en"
+    root.speechLang = next
+    if (voiceLangProc.running) voiceLangProc.running = false
+    voiceLangOp = "set"
+    voiceLangProc.command = [root.voiceHelperPath(), "lang", next]
+    voiceLangProc.running = true
+  }
+
+  function pickSpeechLang(lang) {
+    if (root.voicePhase === "recording") root.cancelVoice()
+    else if (root.voicePhase !== "idle") return
+    root.saveSpeechLang(lang)
+    root.speechLangMenuOpen = false
+  }
+
+  function handleVoiceLangReply(raw) {
+    var data = null
+    try { data = JSON.parse(String(raw || "").trim()) } catch (e) { data = null }
+    if (data && data.ok === true && Voice.isSpeechLangId(data.lang)) {
+      root.speechLang = String(data.lang)
+    }
+    root.voiceLangOp = ""
+  }
+
+  function startVoice() {
+    if (root.voicePhase !== "idle" || voiceProc.running) return
+    root.errorText = ""
+    root.speechLangMenuOpen = false
+    root.voiceOp = "start"
+    root.voicePhase = "starting"
+    voiceProc.command = [root.voiceHelperPath(), "start", root.speechLang]
+    voiceProc.running = true
+  }
+
+  function stopVoice() {
+    if (root.voicePhase !== "recording" || voiceProc.running) return
+    root.voiceOp = "stop"
+    root.voicePhase = "stopping"
+    voiceProc.command = [root.voiceHelperPath(), "stop"]
+    voiceProc.running = true
+  }
+
+  function cancelVoice() {
+    if (root.voicePhase === "idle" && !voiceProc.running) return
+    root.voicePhase = "idle"
+    root.voiceOp = ""
+    root.pendingVoiceText = ""
+    if (voiceProc.running) voiceProc.running = false
+    voiceCancelProc.running = true
+  }
+
+  function handleVoiceReply(raw) {
+    var op = root.voiceOp
+    root.voiceOp = ""
+    if (root.voicePhase === "idle") return
+    var data = null
+    try { data = JSON.parse(String(raw || "").trim()) } catch (e) { data = null }
+    if (op === "start") {
+      if (data && data.ok === true) {
+        root.voicePhase = "recording"
+        return
+      }
+      root.voicePhase = "idle"
+      root.errorText = root.voiceErrorText(data && data.error)
+      root.expanded = true
+      return
+    }
+    if (op === "stop") {
+      root.voicePhase = "idle"
+      if (data && data.ok === true && data.text) {
+        root.pendingVoiceText = String(data.text).slice(0, 4000)
+        root.voiceApplySeq += 1
+        return
+      }
+      root.errorText = root.voiceErrorText(data && data.error)
+      root.expanded = true
+    }
+  }
+
   function open() {
     root.today = new Date()
     root.selectedDay = root.todayKey
     root.viewYear = today.getFullYear()
     root.viewMonth = today.getMonth()
     root.expanded = false
+    root.composeHelpOpen = false
+    root.speechLangMenuOpen = false
     root.calendarVisible = false
     root.statusText = ""
     root.errorText = ""
+    root.loadSpeechLang()
     root.controller.show()
     root.enqueue({ op: "status" })
   }
 
   function close() {
+    root.cancelVoice()
     root.expanded = false
+    root.composeHelpOpen = false
+    root.speechLangMenuOpen = false
     root.calendarVisible = false
     root.controller.hide()
+  }
+
+  function cssColor(value) {
+    var s = String(value || "")
+    if (s.length === 9 && s.charAt(0) === "#") return "#" + s.slice(3)
+    return s
   }
 
   function enqueue(req) {
@@ -240,6 +376,33 @@ Panel {
     }
   }
 
+  Process {
+    id: voiceProc
+    stdout: StdioCollector { id: voiceOut; waitForEnd: true }
+    stderr: StdioCollector { id: voiceErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      root.handleVoiceReply(voiceOut.text)
+    }
+  }
+
+  Process {
+    id: voiceCancelProc
+    command: [root.voiceHelperPath(), "cancel"]
+    stdout: StdioCollector { waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+  }
+
+  property string voiceLangOp: ""
+
+  Process {
+    id: voiceLangProc
+    stdout: StdioCollector { id: voiceLangOut; waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+    onExited: function(exitCode) {
+      root.handleVoiceLangReply(voiceLangOut.text)
+    }
+  }
+
   KeyboardPanel {
     id: panel
     anchorItem: root.anchorItem
@@ -248,17 +411,83 @@ Panel {
     open: root.opened
     centerOnBar: false
     focusTarget: panel.loadedContent
-    contentWidth: panel.fittedContentWidth(Style.space(root.expanded ? 360 : 280))
+    contentWidth: panel.fittedContentWidth(Style.space(360))
     contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
 
     content: Item {
       id: contentRoot
       anchors.fill: parent
       implicitHeight: column.implicitHeight
-      implicitWidth: Style.space(root.expanded ? 360 : 280)
+      implicitWidth: Style.space(360)
       focus: true
 
-      Keys.onEscapePressed: root.close()
+      function insertCompose(snippet) {
+        var piece = String(snippet || "")
+        if (!piece) return
+        var before = composeArea.text.slice(0, composeArea.cursorPosition)
+        var after = composeArea.text.slice(composeArea.cursorPosition)
+        var gap = before.length > 0 && !/\s$/.test(before) ? " " : ""
+        composeArea.text = before + gap + piece + after
+        composeArea.cursorPosition = before.length + gap.length + piece.length
+        composeArea.forceActiveFocus()
+        root.expanded = true
+      }
+
+      function focusCompose() {
+        composeArea.forceActiveFocus()
+        root.expanded = true
+      }
+
+      property string dictationPrefix: ""
+      property string dictationSuffix: ""
+      readonly property int voiceTick: root.voiceApplySeq
+
+      function captureDictationRange() {
+        var focused = composeArea.activeFocus
+        var start = focused ? composeArea.selectionStart : composeArea.text.length
+        var end = focused ? composeArea.selectionEnd : start
+        dictationPrefix = composeArea.text.slice(0, start)
+        dictationSuffix = composeArea.text.slice(end)
+      }
+
+      function applyDictation(spoken) {
+        var rewritten = Voice.rewriteVoiceCompose(String(spoken || ""), root.todayKey, root.speechLang)
+        if (!rewritten) return
+        var needLead = dictationPrefix.length > 0
+          && !/\s$/.test(dictationPrefix)
+          && !/^\s/.test(rewritten)
+        var piece = needLead ? " " + rewritten : rewritten
+        composeArea.text = dictationPrefix + piece + dictationSuffix
+        composeArea.cursorPosition = dictationPrefix.length + piece.length
+        composeArea.forceActiveFocus()
+        root.expanded = true
+      }
+
+      function toggleVoice() {
+        root.speechLangMenuOpen = false
+        if (root.voicePhase === "recording") {
+          root.stopVoice()
+          return
+        }
+        if (root.voicePhase !== "idle") return
+        captureDictationRange()
+        focusCompose()
+        root.startVoice()
+      }
+
+      onVoiceTickChanged: {
+        if (!root.pendingVoiceText) return
+        applyDictation(root.pendingVoiceText)
+        root.pendingVoiceText = ""
+      }
+
+      Keys.onEscapePressed: {
+        if (root.speechLangMenuOpen) {
+          root.speechLangMenuOpen = false
+          return
+        }
+        root.close()
+      }
 
       Column {
         id: column
@@ -289,13 +518,35 @@ Panel {
 
           HoverHandler { id: composeHover }
 
+          Text {
+            id: composeHighlight
+            anchors.fill: composeArea
+            leftPadding: composeArea.leftPadding
+            rightPadding: composeArea.rightPadding
+            topPadding: composeArea.topPadding
+            bottomPadding: composeArea.bottomPadding
+            textFormat: Text.RichText
+            text: Compose.highlightComposeHtml(composeArea.text, root.cssColor(Commons.Color.accent))
+            color: Commons.Color.popups.text
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            wrapMode: Text.Wrap
+            clip: true
+          }
+
           TextArea {
             id: composeArea
             anchors.fill: parent
             anchors.margins: Style.space(8)
+            leftPadding: 0
+            rightPadding: 0
+            topPadding: 0
+            bottomPadding: 0
             wrapMode: TextEdit.Wrap
             placeholderText: strings.t("placeholder")
-            color: Commons.Color.popups.text
+            color: "transparent"
+            selectedTextColor: Commons.Color.popups.text
+            selectionColor: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.35)
             placeholderTextColor: Qt.darker(Commons.Color.popups.text, 1.6)
             font.family: Style.font.family
             font.pixelSize: Style.font.body
@@ -316,6 +567,327 @@ Panel {
             }
             onActiveFocusChanged: {
               if (activeFocus) root.expanded = true
+            }
+          }
+        }
+
+        Column {
+          id: composeHelp
+          width: parent.width
+          spacing: Style.space(6)
+
+          Row {
+            width: parent.width
+            spacing: Style.space(6)
+
+            Item {
+              id: helpButton
+              width: Style.space(22)
+              height: Math.max(Style.space(22), helpChips.implicitHeight)
+              Accessible.role: Accessible.Button
+              Accessible.name: strings.t("help.tip")
+
+              PlainText {
+                anchors.centerIn: parent
+                text: "󰘥"
+                font.pixelSize: Style.font.body
+                color: helpHover.hovered || root.composeHelpOpen
+                  ? Commons.Color.accent
+                  : Qt.darker(Commons.Color.popups.text, 1.45)
+              }
+              HoverHandler { id: helpHover }
+              TapHandler {
+                onTapped: root.composeHelpOpen = !root.composeHelpOpen
+              }
+            }
+
+            Flow {
+              id: helpChips
+              width: parent.width - helpButton.width - Style.space(6)
+              spacing: Style.space(4)
+
+              Repeater {
+                model: root.commonComposeChips
+                delegate: Rectangle {
+                  required property var modelData
+                  radius: height / 2
+                  color: chipHover.hovered
+                    ? Style.controlFill(false, true, Commons.Color.popups.text, Commons.Color.accent)
+                    : Style.controlFill(false, false, Commons.Color.popups.text, Commons.Color.accent)
+                  implicitWidth: chipLabel.implicitWidth + Style.space(10)
+                  implicitHeight: Math.max(Style.space(18), chipLabel.implicitHeight + Style.space(4))
+
+                  HoverHandler { id: chipHover }
+                  TapHandler { onTapped: contentRoot.insertCompose(modelData.insert) }
+
+                  PlainText {
+                    id: chipLabel
+                    anchors.centerIn: parent
+                    text: modelData.label
+                    font.bold: true
+                    font.pixelSize: Style.font.caption
+                    color: Commons.Color.accent
+                  }
+                }
+              }
+
+              Repeater {
+                model: root.deskTags.hashtags.concat(root.deskTags.groups)
+                delegate: Rectangle {
+                  required property string modelData
+                  radius: height / 2
+                  color: tagHover.hovered
+                    ? Style.controlFill(false, true, Commons.Color.popups.text, Commons.Color.accent)
+                    : "transparent"
+                  border.width: 1
+                  border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.35)
+                  implicitWidth: tagLabel.implicitWidth + Style.space(10)
+                  implicitHeight: Math.max(Style.space(18), tagLabel.implicitHeight + Style.space(4))
+
+                  HoverHandler { id: tagHover }
+                  TapHandler {
+                    onTapped: contentRoot.insertCompose(modelData.charAt(0) === "#" || modelData.charAt(0) === "+" || modelData.charAt(0) === "-"
+                      ? modelData + " "
+                      : "#" + modelData + " ")
+                  }
+
+                  PlainText {
+                    id: tagLabel
+                    anchors.centerIn: parent
+                    text: modelData
+                    font.pixelSize: Style.font.caption
+                    color: Commons.Color.accent
+                  }
+                }
+              }
+            }
+          }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(4)
+            visible: root.composeHelpOpen
+            opacity: root.composeHelpOpen ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+
+            PlainText {
+              width: parent.width
+              text: strings.t("help.commands")
+              font.bold: true
+              font.pixelSize: Style.font.caption
+            }
+
+            Repeater {
+              model: root.helpComposeCommands
+              delegate: Item {
+                required property var modelData
+                width: parent.width
+                implicitHeight: Math.max(helpCmd.implicitHeight, helpDesc.implicitHeight)
+
+                PlainText {
+                  id: helpCmd
+                  anchors.left: parent.left
+                  anchors.top: parent.top
+                  text: modelData.label
+                  font.bold: true
+                  font.pixelSize: Style.font.caption
+                  color: Commons.Color.accent
+                }
+                PlainText {
+                  id: helpDesc
+                  anchors.left: helpCmd.right
+                  anchors.right: parent.right
+                  anchors.top: parent.top
+                  anchors.leftMargin: Style.space(8)
+                  text: strings.t(modelData.helpKey)
+                  font.pixelSize: Style.font.caption
+                  color: Qt.darker(Commons.Color.popups.text, 1.3)
+                }
+
+                TapHandler { onTapped: contentRoot.insertCompose(modelData.insert) }
+              }
+            }
+
+            PlainText {
+              width: parent.width
+              text: strings.t("help.hashtags")
+              font.bold: true
+              font.pixelSize: Style.font.caption
+            }
+            PlainText {
+              width: parent.width
+              text: strings.t("help.hashtags.body")
+              font.pixelSize: Style.font.caption
+              color: Qt.darker(Commons.Color.popups.text, 1.3)
+            }
+
+            PlainText {
+              width: parent.width
+              text: strings.t("help.voice")
+              font.bold: true
+              font.pixelSize: Style.font.caption
+            }
+            PlainText {
+              width: parent.width
+              text: root.voiceHelpBody
+              font.pixelSize: Style.font.caption
+              color: Qt.darker(Commons.Color.popups.text, 1.3)
+            }
+
+            Flow {
+              width: parent.width
+              spacing: Style.space(4)
+              visible: root.deskTags.hashtags.length > 0 || root.deskTags.groups.length > 0
+
+              Repeater {
+                model: root.deskTags.hashtags.concat(root.deskTags.groups)
+                delegate: Rectangle {
+                  required property string modelData
+                  radius: height / 2
+                  color: knownTagHover.hovered
+                    ? Style.controlFill(false, true, Commons.Color.popups.text, Commons.Color.accent)
+                    : "transparent"
+                  border.width: 1
+                  border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.35)
+                  implicitWidth: knownTagLabel.implicitWidth + Style.space(10)
+                  implicitHeight: Math.max(Style.space(18), knownTagLabel.implicitHeight + Style.space(4))
+
+                  HoverHandler { id: knownTagHover }
+                  TapHandler { onTapped: contentRoot.insertCompose(modelData + " ") }
+
+                  PlainText {
+                    id: knownTagLabel
+                    anchors.centerIn: parent
+                    text: modelData
+                    font.pixelSize: Style.font.caption
+                    color: Commons.Color.accent
+                  }
+                }
+              }
+            }
+          }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(4)
+
+            Row {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Item {
+                id: micButton
+                width: Style.space(22)
+                height: Math.max(Style.space(22), voiceHint.implicitHeight)
+                Accessible.role: Accessible.Button
+                Accessible.name: strings.t("voice.tip").arg(root.speechLangLabel)
+
+                PlainText {
+                  anchors.horizontalCenter: parent.horizontalCenter
+                  anchors.top: parent.top
+                  anchors.topMargin: Style.space(1)
+                  text: "󰍬"
+                  font.pixelSize: Style.font.body
+                  color: root.voicePhase === "recording" || root.voicePhase === "stopping"
+                    ? Commons.Color.urgent
+                    : (micHover.hovered ? Commons.Color.accent : Qt.darker(Commons.Color.popups.text, 1.45))
+                }
+                HoverHandler { id: micHover }
+                TapHandler { onTapped: contentRoot.toggleVoice() }
+              }
+
+              Item {
+                id: langButton
+                width: Math.max(Style.space(28), langCode.implicitWidth + Style.space(10))
+                height: micButton.height
+                Accessible.role: Accessible.Button
+                Accessible.name: strings.t("voice.lang.tip").arg(root.speechLangLabel)
+
+                Rectangle {
+                  anchors.fill: parent
+                  radius: height / 2
+                  color: langHover.hovered || root.speechLangMenuOpen
+                    ? Style.controlFill(false, true, Commons.Color.popups.text, Commons.Color.accent)
+                    : "transparent"
+                  border.width: 1
+                  border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.35)
+                }
+                PlainText {
+                  id: langCode
+                  anchors.centerIn: parent
+                  text: root.speechLangCode
+                  font.bold: true
+                  font.pixelSize: Style.font.caption
+                  color: root.speechLangMenuOpen || langHover.hovered
+                    ? Commons.Color.accent
+                    : Qt.darker(Commons.Color.popups.text, 1.2)
+                }
+                HoverHandler { id: langHover }
+                TapHandler {
+                  onTapped: {
+                    if (root.voicePhase === "starting" || root.voicePhase === "stopping") return
+                    root.speechLangMenuOpen = !root.speechLangMenuOpen
+                  }
+                }
+              }
+
+              PlainText {
+                id: voiceHint
+                width: parent.width - micButton.width - langButton.width - Style.space(12)
+                text: root.voicePhase === "recording"
+                  ? strings.t("voice.listening")
+                  : (root.voicePhase === "starting" || root.voicePhase === "stopping"
+                    ? strings.t("voice.working")
+                    : root.voiceHelpText)
+                font.pixelSize: Style.font.caption
+                color: Qt.darker(Commons.Color.popups.text, 1.3)
+              }
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(2)
+              visible: root.speechLangMenuOpen
+
+              Repeater {
+                model: root.speechLangChoices
+                delegate: Rectangle {
+                  required property var modelData
+                  width: parent.width
+                  radius: Style.cornerRadius
+                  color: modelData.id === root.speechLang || langOptionHover.hovered
+                    ? Style.controlFill(false, true, Commons.Color.popups.text, Commons.Color.accent)
+                    : "transparent"
+                  implicitHeight: Math.max(Style.space(22), langOptionLabel.implicitHeight + Style.space(6))
+
+                  HoverHandler { id: langOptionHover }
+                  TapHandler { onTapped: root.pickSpeechLang(modelData.id) }
+
+                  PlainText {
+                    id: langOptionCode
+                    anchors.left: parent.left
+                    anchors.leftMargin: Style.space(8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: modelData.code
+                    font.bold: true
+                    font.pixelSize: Style.font.caption
+                    color: Commons.Color.accent
+                  }
+                  PlainText {
+                    id: langOptionLabel
+                    anchors.left: langOptionCode.right
+                    anchors.leftMargin: Style.space(8)
+                    anchors.right: parent.right
+                    anchors.rightMargin: Style.space(8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: modelData.label
+                    font.pixelSize: Style.font.caption
+                    color: modelData.id === root.speechLang
+                      ? Commons.Color.accent
+                      : Commons.Color.popups.text
+                  }
+                }
+              }
             }
           }
         }
