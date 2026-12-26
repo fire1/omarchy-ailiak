@@ -2,7 +2,7 @@
 
 A bar widget for [Omarchy](https://omarchy.org) that puts the live [Ailiak](https://ailiak.com) desk on the bar. Click the paper plane, type a task, press Enter. Focus the field to see today’s list. Unfinished tasks from earlier days, and unscheduled ones, show the same gentle nudge as the site. The month calendar stays hidden until you press Show calendar.
 
-![Ailiak on the Omarchy bar](preview.png)
+![Ailiak](assets/full-logo.svg)
 
 ## Install
 
