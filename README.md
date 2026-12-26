@@ -1,6 +1,6 @@
 # Ailiak for Omarchy
 
-Bar plugin for the live [Ailiak](https://ailiak.com) desk. Click the paper plane, type a task, press Enter. Focus the field to see today’s list. Unfinished tasks from earlier days, and unscheduled ones, show the same gentle nudge as the site. The month calendar stays hidden until you press Show calendar.
+A bar widget for [Omarchy](https://omarchy.org) that puts the live [Ailiak](https://ailiak.com) desk on the bar. Click the paper plane, type a task, press Enter. Focus the field to see today’s list. Unfinished tasks from earlier days, and unscheduled ones, show the same gentle nudge as the site. The month calendar stays hidden until you press Show calendar.
 
 ![Ailiak on the Omarchy bar](preview.png)
 
@@ -30,7 +30,14 @@ omarchy plugin update fire1.ailiak
 
 The token is stored in `~/.config/ailiak/omarchy-plugin` (mode 0600). The plugin talks to `https://api.ailiak.com/mcp`.
 
-## Compose
+## Use
+
+| Input | Action |
+| --- | --- |
+| Left-click | Open or close the desk panel |
+| Enter | Add the typed task |
+| Click a task | Mark it done |
+| Show calendar | Browse another day |
 
 Same slash commands as the website, except `/draft`:
 
@@ -40,7 +47,7 @@ Same slash commands as the website, except `/draft`:
 - `/estimate`, `/spent`
 - `/done`
 
-Plain text with no date command lands on the selected day (today by default). Click a task to mark it done. Show calendar, then click a day to list that day’s open tasks.
+Plain text with no date command lands on the selected day (today by default).
 
 ## Past tasks
 
