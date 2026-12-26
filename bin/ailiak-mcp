@@ -1,0 +1,447 @@
+#!/usr/bin/env python3
+"""Ailiak Agent API helper for the Omarchy bar plugin.
+
+Reads one JSON object from stdin, talks MCP JSON-RPC to https://api.ailiak.com/mcp,
+and writes one JSON object to stdout. The token lives in
+~/.config/ailiak/omarchy-plugin (mode 0600) and is never printed.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+API_BASE = "https://api.ailiak.com"
+MCP_URL = API_BASE + "/mcp"
+TOKEN_PATH = Path.home() / ".config" / "ailiak" / "omarchy-plugin"
+DISMISS_PATH = Path.home() / ".config" / "ailiak" / "omarchy-plugin-notice"
+MAX_STDIN = 16_384
+MAX_RESPONSE = 512_000
+TIMEOUT_SEC = 20
+MAX_IDS = 200
+USER_AGENT = "ailiak-omarchy-plugin/0.1.0"
+ALLOWED_OPS = {
+    "status",
+    "save-token",
+    "whoami",
+    "list",
+    "create",
+    "done",
+    "bring",
+    "park",
+    "clean",
+    "dismiss-notice",
+}
+
+
+def fail(message: str, code: int = 1) -> None:
+    sys.stdout.write(json.dumps({"ok": False, "error": message}) + "\n")
+    sys.exit(code)
+
+
+def ok(payload: dict) -> None:
+    out = {"ok": True}
+    out.update(payload)
+    sys.stdout.write(json.dumps(out) + "\n")
+
+
+def read_stdin() -> dict:
+    raw = sys.stdin.buffer.read(MAX_STDIN + 1)
+    if len(raw) > MAX_STDIN:
+        fail("request too large")
+    if not raw.strip():
+        fail("empty request")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        fail("invalid json")
+    if not isinstance(data, dict):
+        fail("request must be an object")
+    return data
+
+
+def token_ok(token: str) -> bool:
+    if not isinstance(token, str):
+        return False
+    t = token.strip()
+    if not t.startswith("ailiak_"):
+        return False
+    if len(t) < 16 or len(t) > 200:
+        return False
+    if any(ch.isspace() for ch in t):
+        return False
+    return True
+
+
+def load_token() -> str:
+    try:
+        text = TOKEN_PATH.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        fail("cannot read token file")
+    return text if token_ok(text) else ""
+
+
+def save_token(token: str) -> None:
+    if not token_ok(token):
+        fail("token must start with ailiak_")
+    TOKEN_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = TOKEN_PATH.with_suffix(".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, (token.strip() + "\n").encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, TOKEN_PATH)
+    os.chmod(TOKEN_PATH, stat.S_IRUSR | stat.S_IWUSR)
+
+
+class McpClient:
+    def __init__(self, token: str) -> None:
+        self.token = token
+        self.next_id = 1
+
+    def _post(self, body: dict, expect_json: bool = True):
+        payload = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(
+            MCP_URL,
+            data=payload,
+            method="POST",
+            headers={
+                "Authorization": "Bearer " + self.token,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": USER_AGENT,
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT_SEC) as resp:
+                raw = resp.read(MAX_RESPONSE + 1)
+        except urllib.error.HTTPError as err:
+            fail("api http %s" % err.code)
+        except urllib.error.URLError:
+            fail("api unreachable")
+        except TimeoutError:
+            fail("api timeout")
+        if len(raw) > MAX_RESPONSE:
+            fail("api response too large")
+        if not expect_json:
+            return None
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            fail("api returned invalid json")
+
+    def rpc(self, method: str, params: dict):
+        rpc_id = self.next_id
+        self.next_id += 1
+        data = self._post(
+            {"jsonrpc": "2.0", "id": rpc_id, "method": method, "params": params}
+        )
+        if not isinstance(data, dict):
+            fail("api rpc shape")
+        if data.get("error"):
+            err = data["error"]
+            msg = err.get("message") if isinstance(err, dict) else "mcp error"
+            fail(str(msg)[:200])
+        return data.get("result")
+
+    def initialize(self) -> None:
+        self.rpc(
+            "initialize",
+            {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "ailiak-omarchy-plugin", "version": "0.1.0"},
+            },
+        )
+        try:
+            self._post(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "notifications/initialized",
+                    "params": {},
+                },
+                expect_json=False,
+            )
+        except SystemExit:
+            raise
+        except Exception:
+            pass
+
+    def call_tool(self, name: str, arguments: dict):
+        result = self.rpc("tools/call", {"name": name, "arguments": arguments})
+        if not isinstance(result, dict):
+            fail("tool result shape")
+        if result.get("isError") is True:
+            fail(extract_text(result) or "tool error")
+        text = extract_text(result)
+        if not text:
+            return result
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return {"text": text}
+
+
+def extract_text(tool_result: dict) -> str:
+    content = tool_result.get("content")
+    if not isinstance(content, list):
+        return ""
+    parts = []
+    for item in content:
+        if isinstance(item, dict) and item.get("type") == "text":
+            t = item.get("text")
+            if isinstance(t, str):
+                parts.append(t)
+    return "\n".join(parts)
+
+
+def clip_str(value, max_len: int) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value[:max_len]
+
+
+def day_or_none(value):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        return None
+    s = value.strip()
+    if len(s) == 10 and s[4] == "-" and s[7] == "-":
+        return s
+    return None
+
+
+def valid_day(value):
+    day = day_or_none(value)
+    if not day:
+        return None
+    try:
+        year = int(day[0:4])
+        month = int(day[5:7])
+        date = int(day[8:10])
+    except ValueError:
+        return None
+    if month < 1 or month > 12 or date < 1 or date > 31:
+        return None
+    return day
+
+
+def task_ids(req: dict) -> list[str]:
+    raw = req.get("ids")
+    if not isinstance(raw, list):
+        fail("ids required")
+    out = []
+    seen = set()
+    for item in raw[:MAX_IDS]:
+        if not isinstance(item, str):
+            continue
+        task_id = item.strip()[:128]
+        if not task_id or task_id in seen:
+            continue
+        seen.add(task_id)
+        out.append(task_id)
+    if not out:
+        fail("ids required")
+    return out
+
+
+def load_dismiss_day() -> str:
+    try:
+        text = DISMISS_PATH.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        return ""
+    return valid_day(text) or ""
+
+
+def save_dismiss_day(day: str) -> None:
+    DISMISS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = DISMISS_PATH.with_suffix(".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, (day + "\n").encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, DISMISS_PATH)
+    os.chmod(DISMISS_PATH, stat.S_IRUSR | stat.S_IWUSR)
+
+
+def client_or_fail() -> McpClient:
+    token = load_token()
+    if not token:
+        fail("no token")
+    client = McpClient(token)
+    client.initialize()
+    return client
+
+
+def op_status() -> None:
+    token = load_token()
+    ok({"hasToken": bool(token), "noticeDismissedDay": load_dismiss_day()})
+
+
+def op_save_token(req: dict) -> None:
+    token = req.get("token")
+    if not isinstance(token, str):
+        fail("token required")
+    save_token(token)
+    client = McpClient(token.strip())
+    client.initialize()
+    who = client.call_tool("whoami", {})
+    handle = ""
+    if isinstance(who, dict):
+        handle = clip_str(who.get("handle") or who.get("displayName") or who.get("email"), 80)
+    ok({"hasToken": True, "whoami": who if isinstance(who, dict) else {}, "handle": handle})
+
+
+def op_whoami() -> None:
+    client = client_or_fail()
+    who = client.call_tool("whoami", {})
+    handle = ""
+    if isinstance(who, dict):
+        handle = clip_str(who.get("handle") or who.get("displayName") or who.get("email"), 80)
+    ok({"whoami": who if isinstance(who, dict) else {}, "handle": handle})
+
+
+def op_list(req: dict) -> None:
+    client = client_or_fail()
+    args = {}
+    day = day_or_none(req.get("forDate"))
+    if day:
+        args["forDate"] = day
+    result = client.call_tool("list_open_tasks", args)
+    tasks = []
+    if isinstance(result, dict) and isinstance(result.get("tasks"), list):
+        tasks = result["tasks"][:200]
+    elif isinstance(result, list):
+        tasks = result[:200]
+    ok({"tasks": tasks, "forDate": day})
+
+
+def op_create(req: dict) -> None:
+    text = clip_str(req.get("text"), 255).strip()
+    title = clip_str(req.get("title"), 80).strip()
+    detail = clip_str(req.get("detail"), 4000).strip()
+    if not text and not title:
+        fail("task text required")
+    if not text:
+        text = title[:255]
+    args = {"text": text}
+    if title:
+        args["title"] = title
+    if detail:
+        args["detail"] = detail
+    if "forDate" in req:
+        day = day_or_none(req.get("forDate"))
+        args["forDate"] = day
+    estimate = req.get("estimateSeconds") or 0
+    spent = req.get("spentSeconds") or 0
+    try:
+        estimate = max(0, int(estimate))
+        spent = max(0, int(spent))
+    except (TypeError, ValueError):
+        fail("invalid duration")
+    if estimate:
+        args["estimateSeconds"] = estimate
+
+    client = client_or_fail()
+    created = client.call_tool("create_task", args)
+    task = {}
+    task_id = ""
+    if isinstance(created, dict):
+        inner = created.get("task") if isinstance(created.get("task"), dict) else created
+        if isinstance(inner, dict):
+            task = inner
+            task_id = clip_str(inner.get("id"), 128)
+    if spent and task_id:
+        client.call_tool("add_task_spent", {"id": task_id, "seconds": spent})
+    if req.get("done") is True and task_id:
+        client.call_tool("mark_task_done", {"id": task_id})
+    ok({"task": task, "id": task_id})
+
+
+def op_done(req: dict) -> None:
+    task_id = clip_str(req.get("id"), 128).strip()
+    if not task_id:
+        fail("id required")
+    client = client_or_fail()
+    result = client.call_tool("mark_task_done", {"id": task_id})
+    ok({"result": result if isinstance(result, dict) else {}})
+
+
+def op_bring(req: dict) -> None:
+    ids = task_ids(req)
+    day = valid_day(req.get("forDate"))
+    if not day:
+        fail("forDate required")
+    client = client_or_fail()
+    for task_id in ids:
+        client.call_tool("set_task_date", {"id": task_id, "forDate": day})
+    ok({"count": len(ids), "forDate": day})
+
+
+def op_park(req: dict) -> None:
+    ids = task_ids(req)
+    client = client_or_fail()
+    for task_id in ids:
+        client.call_tool("set_task_date", {"id": task_id, "forDate": None})
+    ok({"count": len(ids)})
+
+
+def op_clean(req: dict) -> None:
+    ids = task_ids(req)
+    client = client_or_fail()
+    for task_id in ids:
+        client.call_tool("trash_task", {"id": task_id})
+    ok({"count": len(ids)})
+
+
+def op_dismiss_notice(req: dict) -> None:
+    day = valid_day(req.get("day"))
+    if not day:
+        fail("day required")
+    save_dismiss_day(day)
+    ok({"noticeDismissedDay": day})
+
+
+def main() -> None:
+    req = read_stdin()
+    op = req.get("op")
+    if op not in ALLOWED_OPS:
+        fail("unknown op")
+    if op == "status":
+        op_status()
+    elif op == "save-token":
+        op_save_token(req)
+    elif op == "whoami":
+        op_whoami()
+    elif op == "list":
+        op_list(req)
+    elif op == "create":
+        op_create(req)
+    elif op == "done":
+        op_done(req)
+    elif op == "bring":
+        op_bring(req)
+    elif op == "park":
+        op_park(req)
+    elif op == "clean":
+        op_clean(req)
+    elif op == "dismiss-notice":
+        op_dismiss_notice(req)
+
+
+if __name__ == "__main__":
+    main()

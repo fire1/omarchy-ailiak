@@ -1,0 +1,39 @@
+{
+  "tooltip": "Ailiak",
+  "placeholder": "Add a task…",
+  "token.placeholder": "Paste ailiak_ token",
+  "token.save": "Save token",
+  "token.help": "Create a token on ailiak.com → Studio → Tokens.",
+  "token.needed": "Connect your Ailiak desk",
+  "desk.today": "Today",
+  "desk.empty": "Nothing on this day.",
+  "desk.loading": "Loading…",
+  "desk.error": "Could not load the desk.",
+  "desk.done": "Mark done",
+  "calendar.prev": "Previous month",
+  "calendar.next": "Next month",
+  "calendar.show": "Show calendar",
+  "calendar.hide": "Hide calendar",
+  "notice.title": "A gentle nudge",
+  "notice.dismiss": "Dismiss for today",
+  "notice.bring": "Bring to today",
+  "notice.park": "Park in pool",
+  "notice.clean": "Quick clean",
+  "notice.studio": "Review in Studio",
+  "notice.overdue": {
+    "one": "%1 unfinished task from an earlier day.",
+    "other": "%1 unfinished tasks from earlier days."
+  },
+  "notice.backlog": {
+    "one": "%1 unscheduled open task sitting in the pool.",
+    "other": "%1 unscheduled open tasks sitting in the pool."
+  },
+  "notice.both": "%1 unfinished from earlier days, plus %2 unscheduled.",
+  "status.saved": "Connected as %1",
+  "status.created": "Added to the desk",
+  "status.failed": "Could not save that.",
+  "status.brought": "Brought to today",
+  "status.parked": "Parked in the pool",
+  "status.cleaned": "Moved to trash",
+  "panel.items": { "one": "%1 task", "other": "%1 tasks" }
+}

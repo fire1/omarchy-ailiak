@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "fire1.ailiak",
+  "name": "Ailiak",
+  "version": "0.1.0",
+  "author": "fire1",
+  "license": "MIT",
+  "homepage": "https://github.com/fire1/omarchy-ailiak",
+  "description": "Ailiak desk from the bar: add a task, list today, browse the calendar",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Ailiak",
+    "description": "Add a task, list the desk, and browse days",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
