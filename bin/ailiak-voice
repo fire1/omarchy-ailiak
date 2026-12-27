@@ -19,6 +19,8 @@ from pathlib import Path
 
 MAX_TEXT = 4000
 TIMEOUT_SEC = 70
+INSTALL_TIMEOUT_SEC = 600
+INSTALL_MODEL = "base"
 SPEECH_LANGS = (
     "en", "bg", "de", "es", "fr", "it", "ru", "tr", "el", "ro", "pl", "et", "fi", "hu", "cs",
 )
@@ -178,6 +180,42 @@ def ensure_profile(lang: str, model: str) -> bool:
     return True
 
 
+def current_model() -> str:
+    return config_get("whisper.model") or "base.en"
+
+
+def language_ready(lang: str) -> bool:
+    if lang == "en":
+        return True
+    return bool(multilingual_model(current_model()))
+
+
+def ready(lang: str) -> None:
+    if not shutil_which(voxtype_bin()):
+        emit({"ok": False, "error": "missing"}, 1)
+    if language_ready(lang):
+        emit({"ok": True, "lang": lang, "ready": True})
+    emit({"ok": False, "error": "model", "lang": lang}, 1)
+
+
+def install(lang: str) -> None:
+    if not shutil_which(voxtype_bin()):
+        emit({"ok": False, "error": "missing"}, 1)
+    if language_ready(lang):
+        chosen = multilingual_model(current_model()) if lang != "en" else model_basename(current_model())
+        emit({"ok": True, "lang": lang, "model": chosen or model_basename(current_model()), "installed": False})
+    try:
+        proc = run_voxtype(
+            ["setup", "--download", "--model", INSTALL_MODEL, "--quiet", "--no-post-install"],
+            INSTALL_TIMEOUT_SEC,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        emit({"ok": False, "error": "install"}, 1)
+    if proc.returncode != 0 or not model_installed(INSTALL_MODEL):
+        emit({"ok": False, "error": "install"}, 1)
+    emit({"ok": True, "lang": lang, "model": INSTALL_MODEL, "installed": True})
+
+
 def recording_args(lang: str) -> list[str] | dict:
     model = config_get("whisper.model") or "base.en"
     conf_lang = (config_get("whisper.language") or "en").split(",")[0].strip().lower()
@@ -296,6 +334,13 @@ def main() -> None:
         cancel()
     if op == "lang" and len(sys.argv) in (2, 3):
         lang_op(extra)
+    if op in ("ready", "install") and len(sys.argv) in (2, 3):
+        lang = normalize_lang(extra if extra is not None else read_saved_lang())
+        if not lang:
+            emit({"ok": False, "error": "lang"}, 1)
+        if op == "ready":
+            ready(lang)
+        install(lang)
     emit({"ok": False, "error": "usage"}, 1)
 
 

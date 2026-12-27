@@ -44,7 +44,7 @@ The token is stored in `~/.config/ailiak/omarchy-plugin` (mode 0600). The plugin
 | Mic icon | Start or stop voice input |
 | Language code | Choose among the languages enabled on your Ailiak profile |
 
-Slash commands in the task field are bold. Under the field, the help icon sits in front of the common commands; click a command to insert it. The mic pill and Add sit on the right of that row.
+Slash commands in the task field are bold. Under the field, the help icon sits in front of the common commands; click a command to insert it. Hashtag suggestions sit on the next line. The mic pill and Add sit on the right of the command row.
 
 Tap the mic and speak, then tap it again to stop. The mic and language code share one pill, as on ailiak.com. The code lists only the languages enabled on your Ailiak profile; tap it to switch. Those profile settings are cached in `~/.config/ailiak/omarchy-plugin-settings`. Speech is transcribed locally with Voxtype and written into the task field. Start with the language’s mark word to set fields. In English that is **add**:
 
@@ -57,7 +57,12 @@ In Bulgarian the same fields are `добави заглавие`, `добави 
 
 Skip the mark word to dictate plain text.
 
-English dictation uses the Voxtype model already installed. Another language needs a multilingual Whisper model, for example `voxtype setup --download --model base`. The first recording in that language adds a Voxtype profile named `ailiak-` plus the language code.
+English dictation uses the Voxtype model already installed. Another language needs a multilingual Whisper model. If that model is missing, the panel shows **Install**; tap it to download `base` with Voxtype. The first recording in that language adds a Voxtype profile named `ailiak-` plus the language code.
+
+```bash
+bin/ailiak-voice ready bg
+bin/ailiak-voice install bg
+```
 
 Same slash commands as the website, except `/draft`:
 

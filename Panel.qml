@@ -46,6 +46,8 @@ Panel {
   property string speechLang: "en"
   property var speechSelected: ["en"]
   property bool speechLangMenuOpen: false
+  property bool voiceModelMissing: false
+  property bool voiceInstalling: false
   readonly property var speechLangChoices: Voice.speechLangChoices(speechSelected)
   readonly property var speechPack: Voice.voicePack(speechLang)
   readonly property string speechLangCode: Voice.speechLangOption(speechLang).code
@@ -105,6 +107,7 @@ Panel {
     if (code === "empty") return strings.t("voice.error.empty")
     if (code === "model") return strings.t("voice.error.model")
     if (code === "profile") return strings.t("voice.error.profile")
+    if (code === "install") return strings.t("voice.error.install")
     return strings.t("voice.error.failed")
   }
 
@@ -122,15 +125,18 @@ Panel {
     root.speechSelected = pref.selected
     root.speechLang = pref.active
     root.saveSpeechLang(root.speechLang)
+    root.checkVoiceReady()
   }
 
   function pickSpeechLang(lang) {
+    if (root.voiceInstalling) return
     if (root.voicePhase === "recording") root.cancelVoice()
     else if (root.voicePhase !== "idle") return
     if (root.speechSelected.indexOf(lang) === -1) return
     root.saveSpeechLang(lang)
     root.speechLangMenuOpen = false
     root.enqueue({ op: "set-speech-active", active: lang })
+    root.checkVoiceReady()
   }
 
   function handleVoiceLangReply(raw) {
@@ -143,8 +149,64 @@ Panel {
     root.voiceLangOp = ""
   }
 
+  function checkVoiceReady() {
+    if (root.voiceInstalling) return
+    if (root.speechLang === "en") {
+      root.voiceModelMissing = false
+      return
+    }
+    if (voiceReadyProc.running) voiceReadyProc.running = false
+    voiceReadyProc.command = [root.voiceHelperPath(), "ready", root.speechLang]
+    voiceReadyProc.running = true
+  }
+
+  function handleVoiceReadyReply(raw) {
+    var data = null
+    try { data = JSON.parse(String(raw || "").trim()) } catch (e) { data = null }
+    if (data && data.ok === true) {
+      root.voiceModelMissing = false
+      if (root.errorText === strings.t("voice.error.model")) root.errorText = ""
+      return
+    }
+    if (data && data.error === "model") {
+      root.voiceModelMissing = true
+      root.errorText = ""
+      root.expanded = true
+      return
+    }
+    root.voiceModelMissing = false
+  }
+
+  function installVoiceLang() {
+    if (root.voiceInstalling || voiceInstallProc.running) return
+    if (root.voicePhase === "recording") root.cancelVoice()
+    else if (root.voicePhase !== "idle") return
+    root.errorText = ""
+    root.statusText = ""
+    root.speechLangMenuOpen = false
+    root.voiceInstalling = true
+    root.expanded = true
+    voiceInstallProc.command = [root.voiceHelperPath(), "install", root.speechLang]
+    voiceInstallProc.running = true
+  }
+
+  function handleVoiceInstallReply(raw) {
+    root.voiceInstalling = false
+    var data = null
+    try { data = JSON.parse(String(raw || "").trim()) } catch (e) { data = null }
+    if (data && data.ok === true) {
+      root.voiceModelMissing = false
+      root.errorText = ""
+      root.statusText = strings.t("voice.installed")
+      return
+    }
+    root.voiceModelMissing = true
+    root.errorText = root.voiceErrorText(data && data.error)
+    root.expanded = true
+  }
+
   function startVoice() {
-    if (root.voicePhase !== "idle" || voiceProc.running) return
+    if (root.voiceInstalling || root.voicePhase !== "idle" || voiceProc.running) return
     root.errorText = ""
     root.speechLangMenuOpen = false
     root.voiceOp = "start"
@@ -182,7 +244,8 @@ Panel {
         return
       }
       root.voicePhase = "idle"
-      root.errorText = root.voiceErrorText(data && data.error)
+      root.voiceModelMissing = !!(data && data.error === "model")
+      root.errorText = root.voiceModelMissing ? "" : root.voiceErrorText(data && data.error)
       root.expanded = true
       return
     }
@@ -209,6 +272,7 @@ Panel {
     root.calendarVisible = false
     root.statusText = ""
     root.errorText = ""
+    root.voiceModelMissing = false
     root.controller.show()
     root.enqueue({ op: "settings-cache" })
     root.enqueue({ op: "status" })
@@ -411,6 +475,24 @@ Panel {
     }
   }
 
+  Process {
+    id: voiceReadyProc
+    stdout: StdioCollector { id: voiceReadyOut; waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+    onExited: function(exitCode) {
+      root.handleVoiceReadyReply(voiceReadyOut.text)
+    }
+  }
+
+  Process {
+    id: voiceInstallProc
+    stdout: StdioCollector { id: voiceInstallOut; waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+    onExited: function(exitCode) {
+      root.handleVoiceInstallReply(voiceInstallOut.text)
+    }
+  }
+
   KeyboardPanel {
     id: panel
     anchorItem: root.anchorItem
@@ -473,6 +555,7 @@ Panel {
 
       function toggleVoice() {
         root.speechLangMenuOpen = false
+        if (root.voiceInstalling) return
         if (root.voicePhase === "recording") {
           root.stopVoice()
           return
@@ -650,35 +733,6 @@ Panel {
                 }
               }
 
-              Repeater {
-                model: root.deskTags.hashtags.concat(root.deskTags.groups)
-                delegate: Rectangle {
-                  required property string modelData
-                  radius: height / 2
-                  color: tagHover.hovered
-                    ? Style.controlFill(false, true, Commons.Color.popups.text, Commons.Color.accent)
-                    : "transparent"
-                  border.width: 1
-                  border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.35)
-                  implicitWidth: tagLabel.implicitWidth + Style.space(10)
-                  implicitHeight: Math.max(Style.space(18), tagLabel.implicitHeight + Style.space(4))
-
-                  HoverHandler { id: tagHover }
-                  TapHandler {
-                    onTapped: contentRoot.insertCompose(modelData.charAt(0) === "#" || modelData.charAt(0) === "+" || modelData.charAt(0) === "-"
-                      ? modelData + " "
-                      : "#" + modelData + " ")
-                  }
-
-                  PlainText {
-                    id: tagLabel
-                    anchors.centerIn: parent
-                    text: modelData
-                    font.pixelSize: Style.font.caption
-                    color: Commons.Color.accent
-                  }
-                }
-              }
             }
 
             Row {
@@ -822,6 +876,50 @@ Panel {
             }
           }
 
+          Item {
+            width: parent.width
+            visible: root.deskTags.hashtags.length > 0 || root.deskTags.groups.length > 0
+            implicitHeight: helpTags.implicitHeight
+
+            Flow {
+              id: helpTags
+              anchors.left: parent.left
+              anchors.leftMargin: helpButton.width + Style.space(6)
+              anchors.right: parent.right
+              spacing: Style.space(4)
+
+              Repeater {
+                model: root.deskTags.hashtags.concat(root.deskTags.groups)
+                delegate: Rectangle {
+                  required property string modelData
+                  radius: height / 2
+                  color: tagHover.hovered
+                    ? Style.controlFill(false, true, Commons.Color.popups.text, Commons.Color.accent)
+                    : "transparent"
+                  border.width: 1
+                  border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.35)
+                  implicitWidth: tagLabel.implicitWidth + Style.space(10)
+                  implicitHeight: Math.max(Style.space(18), tagLabel.implicitHeight + Style.space(4))
+
+                  HoverHandler { id: tagHover }
+                  TapHandler {
+                    onTapped: contentRoot.insertCompose(modelData.charAt(0) === "#" || modelData.charAt(0) === "+" || modelData.charAt(0) === "-"
+                      ? modelData + " "
+                      : "#" + modelData + " ")
+                  }
+
+                  PlainText {
+                    id: tagLabel
+                    anchors.centerIn: parent
+                    text: modelData
+                    font.pixelSize: Style.font.caption
+                    color: Commons.Color.accent
+                  }
+                }
+              }
+            }
+          }
+
           Column {
             width: parent.width
             spacing: Style.space(4)
@@ -933,11 +1031,13 @@ Panel {
             PlainText {
               id: voiceHint
               width: parent.width
-              text: root.voicePhase === "recording"
-                ? strings.t("voice.listening")
-                : (root.voicePhase === "starting" || root.voicePhase === "stopping"
-                  ? strings.t("voice.working")
-                  : root.voiceHelpText)
+              text: root.voiceInstalling
+                ? strings.t("voice.installing")
+                : (root.voicePhase === "recording"
+                  ? strings.t("voice.listening")
+                  : (root.voicePhase === "starting" || root.voicePhase === "stopping"
+                    ? strings.t("voice.working")
+                    : root.voiceHelpText))
               font.pixelSize: Style.font.caption
               color: Qt.darker(Commons.Color.popups.text, 1.3)
             }
@@ -1003,6 +1103,38 @@ Panel {
             text: root.errorText
             color: Commons.Color.urgent
             font.pixelSize: Style.font.caption
+          }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(4)
+            visible: root.voiceModelMissing && !root.voiceInstalling
+
+            PlainText {
+              width: parent.width
+              text: strings.t("voice.error.model")
+              color: Commons.Color.urgent
+              font.pixelSize: Style.font.caption
+            }
+
+            Item {
+              width: parent.width
+              implicitHeight: Math.max(Style.space(22), installCommand.implicitHeight)
+              Accessible.role: Accessible.Button
+              Accessible.name: strings.t("voice.install")
+
+              PlainText {
+                id: installCommand
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                text: strings.t("voice.install")
+                font.bold: true
+                font.pixelSize: Style.font.caption
+                color: Commons.Color.accent
+              }
+              HoverHandler { id: installHover }
+              TapHandler { onTapped: root.installVoiceLang() }
+            }
           }
 
           PlainText {
