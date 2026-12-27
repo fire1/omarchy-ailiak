@@ -44,8 +44,9 @@ Panel {
   property string pendingVoiceText: ""
   property int voiceApplySeq: 0
   property string speechLang: "en"
+  property var speechSelected: ["en"]
   property bool speechLangMenuOpen: false
-  readonly property var speechLangChoices: Voice.speechLangOptions()
+  readonly property var speechLangChoices: Voice.speechLangChoices(speechSelected)
   readonly property var speechPack: Voice.voicePack(speechLang)
   readonly property string speechLangCode: Voice.speechLangOption(speechLang).code
   readonly property string speechLangLabel: Voice.speechLangOption(speechLang).label
@@ -107,13 +108,6 @@ Panel {
     return strings.t("voice.error.failed")
   }
 
-  function loadSpeechLang() {
-    if (voiceLangProc.running) return
-    voiceLangOp = "get"
-    voiceLangProc.command = [root.voiceHelperPath(), "lang"]
-    voiceLangProc.running = true
-  }
-
   function saveSpeechLang(lang) {
     var next = Voice.isSpeechLangId(lang) ? String(lang) : "en"
     root.speechLang = next
@@ -123,17 +117,27 @@ Panel {
     voiceLangProc.running = true
   }
 
+  function applySpeechSettings(speech) {
+    var pref = Voice.normalizeSpeechLangPref(speech)
+    root.speechSelected = pref.selected
+    root.speechLang = pref.active
+    root.saveSpeechLang(root.speechLang)
+  }
+
   function pickSpeechLang(lang) {
     if (root.voicePhase === "recording") root.cancelVoice()
     else if (root.voicePhase !== "idle") return
+    if (root.speechSelected.indexOf(lang) === -1) return
     root.saveSpeechLang(lang)
     root.speechLangMenuOpen = false
+    root.enqueue({ op: "set-speech-active", active: lang })
   }
 
   function handleVoiceLangReply(raw) {
     var data = null
     try { data = JSON.parse(String(raw || "").trim()) } catch (e) { data = null }
-    if (data && data.ok === true && Voice.isSpeechLangId(data.lang)) {
+    if (data && data.ok === true && Voice.isSpeechLangId(data.lang)
+        && root.speechSelected.indexOf(String(data.lang)) !== -1) {
       root.speechLang = String(data.lang)
     }
     root.voiceLangOp = ""
@@ -205,8 +209,8 @@ Panel {
     root.calendarVisible = false
     root.statusText = ""
     root.errorText = ""
-    root.loadSpeechLang()
     root.controller.show()
+    root.enqueue({ op: "settings-cache" })
     root.enqueue({ op: "status" })
   }
 
@@ -260,14 +264,18 @@ Panel {
       noticeDismissedDay = Model.validDayKey(data.noticeDismissedDay)
       if (!hasToken) expanded = true
       else enqueue({ op: "whoami" })
+      if (hasToken) enqueue({ op: "settings" })
       if (hasToken) enqueue({ op: "list" })
     } else if (currentOp === "whoami" || currentOp === "save-token") {
       hasToken = true
       handle = Model.neutralizeMarkup(String(data.handle || ""))
       if (currentOp === "save-token") {
         statusText = strings.t("status.saved").arg(handle || "Ailiak")
+        enqueue({ op: "settings" })
         enqueue({ op: "list" })
       }
+    } else if (currentOp === "settings" || currentOp === "settings-cache" || currentOp === "set-speech-active") {
+      if (data.speech) root.applySpeechSettings(data.speech)
     } else if (currentOp === "list") {
       allTasks = Model.sanitizeTasks(data.tasks)
     } else if (currentOp === "create") {
@@ -411,14 +419,14 @@ Panel {
     open: root.opened
     centerOnBar: false
     focusTarget: panel.loadedContent
-    contentWidth: panel.fittedContentWidth(Style.space(360))
+    contentWidth: panel.fittedContentWidth(Style.space(480))
     contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
 
     content: Item {
       id: contentRoot
       anchors.fill: parent
       implicitHeight: column.implicitHeight
-      implicitWidth: Style.space(360)
+      implicitWidth: Style.space(480)
       focus: true
 
       function insertCompose(snippet) {
@@ -473,6 +481,15 @@ Panel {
         captureDictationRange()
         focusCompose()
         root.startVoice()
+      }
+
+      readonly property bool canCompose: String(composeArea.text || "").trim().length > 0
+
+      function submitComposeField() {
+        if (!canCompose) return
+        var raw = composeArea.text
+        composeArea.text = ""
+        root.submitCompose(raw)
       }
 
       onVoiceTickChanged: {
@@ -558,10 +575,8 @@ Panel {
                 root.close()
                 event.accepted = true
               } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
-                         && !(event.modifiers & Qt.ShiftModifier)) {
-                var raw = text
-                text = ""
-                root.submitCompose(raw)
+                         && (event.modifiers & Qt.ControlModifier)) {
+                contentRoot.submitComposeField()
                 event.accepted = true
               }
             }
@@ -576,9 +591,10 @@ Panel {
           width: parent.width
           spacing: Style.space(6)
 
-          Row {
+          Item {
+            id: composeBar
             width: parent.width
-            spacing: Style.space(6)
+            implicitHeight: Math.max(helpButton.height, composeActions.height, helpChips.implicitHeight)
 
             Item {
               id: helpButton
@@ -603,7 +619,10 @@ Panel {
 
             Flow {
               id: helpChips
-              width: parent.width - helpButton.width - Style.space(6)
+              anchors.left: helpButton.right
+              anchors.leftMargin: Style.space(6)
+              anchors.right: composeActions.left
+              anchors.rightMargin: Style.space(6)
               spacing: Style.space(4)
 
               Repeater {
@@ -658,6 +677,146 @@ Panel {
                     font.pixelSize: Style.font.caption
                     color: Commons.Color.accent
                   }
+                }
+              }
+            }
+
+            Row {
+              id: composeActions
+              anchors.right: parent.right
+              anchors.top: parent.top
+              spacing: Style.space(6)
+
+              Rectangle {
+                id: micCluster
+                readonly property color line: Qt.rgba(
+                  Commons.Color.popups.text.r,
+                  Commons.Color.popups.text.g,
+                  Commons.Color.popups.text.b,
+                  0.22)
+                height: Style.space(24)
+                width: micRow.implicitWidth
+                radius: height / 2
+                color: "transparent"
+                border.width: 1
+                border.color: micCluster.line
+
+                Row {
+                  id: micRow
+                  anchors.fill: parent
+                  anchors.margins: 1
+
+                  Item {
+                    id: micButton
+                    width: Style.space(30)
+                    height: parent.height
+                    Accessible.role: Accessible.Button
+                    Accessible.name: strings.t("voice.tip").arg(root.speechLangLabel)
+
+                    PlainText {
+                      anchors.centerIn: parent
+                      text: "󰍬"
+                      font.pixelSize: Style.font.body
+                      color: root.voicePhase === "recording" || root.voicePhase === "stopping"
+                        ? Commons.Color.urgent
+                        : (micHover.hovered ? Commons.Color.accent : Qt.darker(Commons.Color.popups.text, 1.45))
+                    }
+                    HoverHandler { id: micHover }
+                    TapHandler { onTapped: contentRoot.toggleVoice() }
+                  }
+
+                  Rectangle {
+                    width: 1
+                    height: parent.height
+                    color: micCluster.line
+                  }
+
+                  Item {
+                    id: langButton
+                    width: Math.max(Style.space(32), langMetrics.advanceWidth(root.speechLangCode) + Style.space(16))
+                    height: parent.height
+                    Accessible.role: Accessible.Button
+                    Accessible.name: strings.t("voice.lang.tip").arg(root.speechLangLabel)
+
+                    FontMetrics {
+                      id: langMetrics
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                      font.bold: true
+                    }
+
+                    PlainText {
+                      id: langCode
+                      anchors.left: parent.left
+                      anchors.right: parent.right
+                      anchors.leftMargin: Style.space(3)
+                      anchors.rightMargin: Style.space(5)
+                      anchors.verticalCenter: parent.verticalCenter
+                      height: parent.height
+                      text: root.speechLangCode
+                      font.bold: true
+                      font.pixelSize: Style.font.caption
+                      wrapMode: Text.NoWrap
+                      lineHeight: 1
+                      horizontalAlignment: Text.AlignHCenter
+                      verticalAlignment: Text.AlignVCenter
+                      // Line-box centering leaves capitals high, because the box
+                      // keeps room for descenders. Shift down to the figure height.
+                      anchors.verticalCenterOffset: (langMetrics.descent - langMetrics.ascent
+                        + langMetrics.tightBoundingRect(root.speechLangCode).height) / 2
+                      color: root.speechLangMenuOpen || langHover.hovered
+                        ? Commons.Color.accent
+                        : Qt.darker(Commons.Color.popups.text, 1.2)
+                    }
+                    HoverHandler { id: langHover }
+                    TapHandler {
+                      onTapped: {
+                        if (root.voicePhase === "starting" || root.voicePhase === "stopping") return
+                        root.speechLangMenuOpen = !root.speechLangMenuOpen
+                      }
+                    }
+                  }
+                }
+              }
+
+              Rectangle {
+                id: addButton
+                height: micCluster.height
+                width: addMetrics.advanceWidth(strings.t("compose.add")) + Style.space(18)
+                radius: height / 2
+                color: Commons.Color.accent
+                opacity: contentRoot.canCompose ? 1 : 0.45
+                Accessible.role: Accessible.Button
+                Accessible.name: strings.t("compose.add")
+
+                FontMetrics {
+                  id: addMetrics
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                }
+
+                PlainText {
+                  id: addLabel
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  height: parent.height
+                  text: strings.t("compose.add")
+                  font.bold: true
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.NoWrap
+                  lineHeight: 1
+                  horizontalAlignment: Text.AlignHCenter
+                  verticalAlignment: Text.AlignVCenter
+                  anchors.verticalCenterOffset: (addMetrics.descent - addMetrics.ascent
+                    + addMetrics.tightBoundingRect(strings.t("compose.add")).height) / 2
+                  color: Commons.Color.background
+                }
+                HoverHandler { id: addHover }
+                TapHandler {
+                  enabled: contentRoot.canCompose
+                  onTapped: contentRoot.submitComposeField()
                 }
               }
             }
@@ -771,77 +930,16 @@ Panel {
             width: parent.width
             spacing: Style.space(4)
 
-            Row {
+            PlainText {
+              id: voiceHint
               width: parent.width
-              spacing: Style.space(6)
-
-              Item {
-                id: micButton
-                width: Style.space(22)
-                height: Math.max(Style.space(22), voiceHint.implicitHeight)
-                Accessible.role: Accessible.Button
-                Accessible.name: strings.t("voice.tip").arg(root.speechLangLabel)
-
-                PlainText {
-                  anchors.horizontalCenter: parent.horizontalCenter
-                  anchors.top: parent.top
-                  anchors.topMargin: Style.space(1)
-                  text: "󰍬"
-                  font.pixelSize: Style.font.body
-                  color: root.voicePhase === "recording" || root.voicePhase === "stopping"
-                    ? Commons.Color.urgent
-                    : (micHover.hovered ? Commons.Color.accent : Qt.darker(Commons.Color.popups.text, 1.45))
-                }
-                HoverHandler { id: micHover }
-                TapHandler { onTapped: contentRoot.toggleVoice() }
-              }
-
-              Item {
-                id: langButton
-                width: Math.max(Style.space(28), langCode.implicitWidth + Style.space(10))
-                height: micButton.height
-                Accessible.role: Accessible.Button
-                Accessible.name: strings.t("voice.lang.tip").arg(root.speechLangLabel)
-
-                Rectangle {
-                  anchors.fill: parent
-                  radius: height / 2
-                  color: langHover.hovered || root.speechLangMenuOpen
-                    ? Style.controlFill(false, true, Commons.Color.popups.text, Commons.Color.accent)
-                    : "transparent"
-                  border.width: 1
-                  border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.35)
-                }
-                PlainText {
-                  id: langCode
-                  anchors.centerIn: parent
-                  text: root.speechLangCode
-                  font.bold: true
-                  font.pixelSize: Style.font.caption
-                  color: root.speechLangMenuOpen || langHover.hovered
-                    ? Commons.Color.accent
-                    : Qt.darker(Commons.Color.popups.text, 1.2)
-                }
-                HoverHandler { id: langHover }
-                TapHandler {
-                  onTapped: {
-                    if (root.voicePhase === "starting" || root.voicePhase === "stopping") return
-                    root.speechLangMenuOpen = !root.speechLangMenuOpen
-                  }
-                }
-              }
-
-              PlainText {
-                id: voiceHint
-                width: parent.width - micButton.width - langButton.width - Style.space(12)
-                text: root.voicePhase === "recording"
-                  ? strings.t("voice.listening")
-                  : (root.voicePhase === "starting" || root.voicePhase === "stopping"
-                    ? strings.t("voice.working")
-                    : root.voiceHelpText)
-                font.pixelSize: Style.font.caption
-                color: Qt.darker(Commons.Color.popups.text, 1.3)
-              }
+              text: root.voicePhase === "recording"
+                ? strings.t("voice.listening")
+                : (root.voicePhase === "starting" || root.voicePhase === "stopping"
+                  ? strings.t("voice.working")
+                  : root.voiceHelpText)
+              font.pixelSize: Style.font.caption
+              color: Qt.darker(Commons.Color.popups.text, 1.3)
             }
 
             Column {

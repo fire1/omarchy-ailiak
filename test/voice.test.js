@@ -36,6 +36,9 @@ assert(Voice.voiceHelpDateWord("bg", "tomorrow") === "утре", "bulgarian tomo
 assert(Voice.voiceHelpDateWord("bg", "friday") === "петък", "bulgarian friday help");
 assert(Voice.isSpeechLangId("zz") === false, "unknown language rejected");
 assert(Voice.speechLangOptions().length === 15, "site language list");
+assert(Voice.speechLangChoices(["bg", "en", "zz"]).map(function(o) { return o.id }).join(",") === "bg,en", "menu lists selected languages only");
+assert(Voice.normalizeSpeechLangPref({ selected: ["bg"], active: "en" }).active === "bg", "active language stays in the selected list");
+assert(Voice.normalizeSpeechLangPref({}).selected.join(",") === "en", "missing profile languages default to english");
 
 const rewrittenBg = Voice.rewriteVoiceCompose("добави заглавие Чай от петък", today, "bg");
 assert(rewrittenBg === "/from 2027-01-01\n/title Чай", "bulgarian from becomes slash date");

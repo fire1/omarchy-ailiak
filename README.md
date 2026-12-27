@@ -1,6 +1,6 @@
 # Ailiak for Omarchy
 
-A bar widget for [Omarchy](https://omarchy.org) that puts the live [Ailiak](https://ailiak.com) desk on the bar. Click the paper plane, type a task, press Enter. Focus the field to see today’s list. Unfinished tasks from earlier days, and unscheduled ones, show the same gentle nudge as the site. The month calendar stays hidden until you press Show calendar.
+A bar widget for [Omarchy](https://omarchy.org) that puts the live [Ailiak](https://ailiak.com) desk on the bar. Click the paper plane, type a task, press Add. Focus the field to see today’s list. Unfinished tasks from earlier days, and unscheduled ones, show the same gentle nudge as the site. The month calendar stays hidden until you press Show calendar.
 
 ![Ailiak](assets/full-logo.svg)
 
@@ -35,16 +35,18 @@ The token is stored in `~/.config/ailiak/omarchy-plugin` (mode 0600). The plugin
 | Input | Action |
 | --- | --- |
 | Left-click | Open or close the desk panel |
-| Enter | Add the typed task |
+| Enter | New line in the task field |
+| Ctrl+Enter | Add the typed task |
+| Add | Add the typed task |
 | Click a task | Mark it done |
 | Show calendar | Browse another day |
 | Help icon | Show command and hashtag help |
 | Mic icon | Start or stop voice input |
-| Language code | Choose the dictation language |
+| Language code | Choose among the languages enabled on your Ailiak profile |
 
-Slash commands in the task field are bold. Under the field, the help icon sits in front of the common commands; click a command to insert it.
+Slash commands in the task field are bold. Under the field, the help icon sits in front of the common commands; click a command to insert it. The mic pill and Add sit on the right of that row.
 
-Tap the mic and speak, then tap it again to stop. The code beside the mic opens the same language list as ailiak.com. Speech is transcribed locally with Voxtype and written into the task field. Start with the language’s mark word to set fields. In English that is **add**:
+Tap the mic and speak, then tap it again to stop. The mic and language code share one pill, as on ailiak.com. The code lists only the languages enabled on your Ailiak profile; tap it to switch. Those profile settings are cached in `~/.config/ailiak/omarchy-plugin-settings`. Speech is transcribed locally with Voxtype and written into the task field. Start with the language’s mark word to set fields. In English that is **add**:
 
 - `add title Tea break`
 - `add date tomorrow`

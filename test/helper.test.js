@@ -60,6 +60,22 @@ const statusJson = JSON.parse(status.stdout || "{}");
 assert(statusJson.ok === true && statusJson.hasToken === false, "isolated status has no token");
 assert(statusJson.noticeDismissedDay === "2026-12-26", "status returns the dismissed day");
 assert(String(status.stdout).indexOf("ailiak_") === -1, "status must not print a token");
+
+const cacheDir = path.join(tmpHome, ".config", "ailiak");
+fs.mkdirSync(cacheDir, { recursive: true });
+fs.writeFileSync(path.join(cacheDir, "omarchy-plugin-settings"), JSON.stringify({
+  speech: { selected: ["bg", "en", "zz"], active: "bg" },
+}) + "\n");
+const cached = spawnSync(helper, [], {
+  input: JSON.stringify({ op: "settings-cache" }),
+  encoding: "utf8",
+  env: { ...process.env, HOME: tmpHome },
+});
+const cachedJson = JSON.parse(cached.stdout || "{}");
+assert(cachedJson.ok === true, "settings-cache succeeds");
+assert(cachedJson.speech.selected.join(",") === "bg,en", "cache keeps selected profile languages");
+assert(cachedJson.speech.active === "bg", "cache keeps the active language");
+assert(String(cached.stdout).indexOf("zz") === -1, "cache drops unknown languages");
 fs.rmSync(tmpHome, { recursive: true, force: true });
 
 if (failures.length) {

@@ -20,6 +20,10 @@ API_BASE = "https://api.ailiak.com"
 MCP_URL = API_BASE + "/mcp"
 TOKEN_PATH = Path.home() / ".config" / "ailiak" / "omarchy-plugin"
 DISMISS_PATH = Path.home() / ".config" / "ailiak" / "omarchy-plugin-notice"
+SETTINGS_PATH = Path.home() / ".config" / "ailiak" / "omarchy-plugin-settings"
+SPEECH_LANGS = (
+    "en", "bg", "de", "es", "fr", "it", "ru", "tr", "el", "ro", "pl", "et", "fi", "hu", "cs",
+)
 MAX_STDIN = 16_384
 MAX_RESPONSE = 512_000
 TIMEOUT_SEC = 20
@@ -29,6 +33,9 @@ ALLOWED_OPS = {
     "status",
     "save-token",
     "whoami",
+    "settings",
+    "settings-cache",
+    "set-speech-active",
     "list",
     "create",
     "done",
@@ -39,7 +46,12 @@ ALLOWED_OPS = {
 }
 
 
+SOFT_FAIL = False
+
+
 def fail(message: str, code: int = 1) -> None:
+    if SOFT_FAIL:
+        raise RuntimeError(message)
     sys.stdout.write(json.dumps({"ok": False, "error": message}) + "\n")
     sys.exit(code)
 
@@ -315,6 +327,141 @@ def op_whoami() -> None:
     ok({"whoami": who if isinstance(who, dict) else {}, "handle": handle})
 
 
+def sanitize_speech(raw) -> dict:
+    selected = []
+    seen = set()
+    src = raw.get("selected") if isinstance(raw, dict) else None
+    if isinstance(src, list):
+        for item in src[:15]:
+            if not isinstance(item, str):
+                continue
+            lang = item.strip().lower()
+            if lang in SPEECH_LANGS and lang not in seen:
+                seen.add(lang)
+                selected.append(lang)
+    if not selected:
+        selected = ["en"]
+    active = ""
+    if isinstance(raw, dict) and isinstance(raw.get("active"), str):
+        active = raw.get("active").strip().lower()
+    if active not in selected:
+        active = selected[0]
+    commands = {}
+    raw_commands = raw.get("commands") if isinstance(raw, dict) else None
+    if isinstance(raw_commands, dict):
+        for lang, pack in raw_commands.items():
+            if lang not in selected or not isinstance(pack, dict):
+                continue
+            clean = {}
+            for key in ("mark", "title", "date", "from"):
+                value = pack.get(key)
+                if isinstance(value, str) and value.strip():
+                    clean[key] = value.strip()[:32]
+            if clean:
+                commands[lang] = clean
+    return {"selected": selected, "active": active, "commands": commands}
+
+
+def saved_voice_lang() -> str:
+    path = Path.home() / ".config" / "ailiak" / "omarchy-plugin-lang"
+    try:
+        lang = path.read_text(encoding="utf-8").strip().lower()
+    except OSError:
+        return "en"
+    return lang if lang in SPEECH_LANGS else "en"
+
+
+def default_settings() -> dict:
+    lang = saved_voice_lang()
+    selected = ["en"] if lang == "en" else ["en", lang]
+    return {"speech": {"selected": selected, "active": lang, "commands": {}}}
+
+
+def load_settings_cache() -> dict:
+    try:
+        raw = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return default_settings()
+    speech = raw.get("speech") if isinstance(raw, dict) else None
+    return {"speech": sanitize_speech(speech if isinstance(speech, dict) else {})}
+
+
+def save_settings_cache(settings: dict) -> None:
+    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = SETTINGS_PATH.with_suffix(".tmp")
+    payload = json.dumps(settings, ensure_ascii=False) + "\n"
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, payload.encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, SETTINGS_PATH)
+    os.chmod(SETTINGS_PATH, stat.S_IRUSR | stat.S_IWUSR)
+
+
+def speech_from_tool(result) -> dict | None:
+    if not isinstance(result, dict):
+        return None
+    speech = result.get("speech")
+    if not isinstance(speech, dict):
+        return None
+    if not isinstance(speech.get("selected"), list) or not speech.get("selected"):
+        return None
+    return sanitize_speech(speech)
+
+
+def op_settings_cache() -> None:
+    ok(load_settings_cache())
+
+
+def op_settings() -> None:
+    global SOFT_FAIL
+    cached = load_settings_cache()
+    speech = None
+    SOFT_FAIL = True
+    try:
+        client = client_or_fail()
+        speech = speech_from_tool(client.call_tool("get_settings", {}))
+    except Exception:
+        speech = None
+    finally:
+        SOFT_FAIL = False
+    if speech is None:
+        ok({**cached, "cached": True})
+        return
+    settings = {"speech": speech}
+    save_settings_cache(settings)
+    ok({**settings, "cached": False})
+
+
+def op_set_speech_active(req: dict) -> None:
+    global SOFT_FAIL
+    active = req.get("active")
+    if not isinstance(active, str) or active.strip().lower() not in SPEECH_LANGS:
+        fail("active language required")
+    active = active.strip().lower()
+    cached = load_settings_cache()
+    speech = cached["speech"]
+    if active not in speech["selected"]:
+        fail("language is not enabled")
+    speech["active"] = active
+    save_settings_cache({"speech": speech})
+    SOFT_FAIL = True
+    try:
+        client = client_or_fail()
+        remote = speech_from_tool(client.call_tool("set_speech_active", {"active": active}))
+        if remote is not None:
+            save_settings_cache({"speech": remote})
+            ok({"speech": remote, "cached": False})
+            return
+    except Exception:
+        pass
+    finally:
+        SOFT_FAIL = False
+    ok({"speech": speech, "cached": True})
+
+
 def op_list(req: dict) -> None:
     client = client_or_fail()
     args = {}
@@ -427,6 +574,12 @@ def main() -> None:
         op_save_token(req)
     elif op == "whoami":
         op_whoami()
+    elif op == "settings":
+        op_settings()
+    elif op == "settings-cache":
+        op_settings_cache()
+    elif op == "set-speech-active":
+        op_set_speech_active(req)
     elif op == "list":
         op_list(req)
     elif op == "create":

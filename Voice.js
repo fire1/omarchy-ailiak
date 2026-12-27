@@ -111,6 +111,35 @@ function speechLangOptions() {
   return SPEECH_LANG_OPTIONS.slice()
 }
 
+function uniqueSpeechLangIds(ids) {
+  var seen = {}
+  var out = []
+  if (!ids || !ids.length) return out
+  for (var i = 0; i < ids.length; i++) {
+    var id = String(ids[i] || "")
+    if (!isSpeechLangId(id) || seen[id]) continue
+    seen[id] = true
+    out.push(id)
+  }
+  return out
+}
+
+function normalizeSpeechLangPref(raw) {
+  var selected = uniqueSpeechLangIds(raw && raw.selected)
+  if (!selected.length) selected = ["en"]
+  var active = raw && isSpeechLangId(raw.active) ? String(raw.active) : selected[0]
+  if (selected.indexOf(active) === -1) active = selected[0]
+  return { selected: selected, active: active }
+}
+
+function speechLangChoices(selected) {
+  var ids = uniqueSpeechLangIds(selected)
+  if (!ids.length) ids = ["en"]
+  var out = []
+  for (var i = 0; i < ids.length; i++) out.push(speechLangOption(ids[i]))
+  return out
+}
+
 function voicePack(lang) {
   var id = isSpeechLangId(lang) ? String(lang) : "en"
   return DEFAULT_VOICE_COMMANDS[id] || DEFAULT_VOICE_COMMANDS.en
@@ -516,6 +545,8 @@ if (typeof module !== "undefined") {
     voicePack: voicePack,
     speechLangOptions: speechLangOptions,
     speechLangOption: speechLangOption,
+    speechLangChoices: speechLangChoices,
+    normalizeSpeechLangPref: normalizeSpeechLangPref,
     isSpeechLangId: isSpeechLangId,
     voiceHelpDateWord: voiceHelpDateWord
   }
