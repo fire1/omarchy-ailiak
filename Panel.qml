@@ -139,6 +139,20 @@ Panel {
     root.checkVoiceReady()
   }
 
+  function cycleSpeechLang() {
+    if (root.voiceInstalling || root.voicePhase !== "idle") return
+    var choices = root.speechLangChoices
+    if (!choices || choices.length < 2) return
+    var index = 0
+    for (var i = 0; i < choices.length; i++) {
+      if (choices[i].id === root.speechLang) {
+        index = i
+        break
+      }
+    }
+    root.pickSpeechLang(choices[(index + 1) % choices.length].id)
+  }
+
   function handleVoiceLangReply(raw) {
     var data = null
     try { data = JSON.parse(String(raw || "").trim()) } catch (e) { data = null }
@@ -575,6 +589,29 @@ Panel {
         root.submitCompose(raw)
       }
 
+      function handlePanelKey(event) {
+        if (tokenField.activeFocus) return false
+        var mods = event.modifiers
+        if (event.key === Qt.Key_L && (mods & Qt.AltModifier)
+            && !(mods & (Qt.ControlModifier | Qt.MetaModifier | Qt.ShiftModifier))) {
+          if (!event.isAutoRepeat) root.cycleSpeechLang()
+          event.accepted = true
+          return true
+        }
+        if (composeArea.activeFocus) return false
+        if (event.key === Qt.Key_Space && mods === Qt.NoModifier) {
+          if (!event.isAutoRepeat) contentRoot.toggleVoice()
+          event.accepted = true
+          return true
+        }
+        if (event.key === Qt.Key_Slash && mods === Qt.NoModifier) {
+          if (!event.isAutoRepeat) contentRoot.focusCompose()
+          event.accepted = true
+          return true
+        }
+        return false
+      }
+
       onVoiceTickChanged: {
         if (!root.pendingVoiceText) return
         applyDictation(root.pendingVoiceText)
@@ -587,6 +624,10 @@ Panel {
           return
         }
         root.close()
+      }
+
+      Keys.onPressed: function(event) {
+        contentRoot.handlePanelKey(event)
       }
 
       Column {
@@ -661,6 +702,8 @@ Panel {
                          && (event.modifiers & Qt.ControlModifier)) {
                 contentRoot.submitComposeField()
                 event.accepted = true
+              } else {
+                contentRoot.handlePanelKey(event)
               }
             }
             onActiveFocusChanged: {

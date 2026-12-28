@@ -22,6 +22,12 @@ Update later with:
 omarchy plugin update fire1.ailiak
 ```
 
+From a local checkout, copy the files into the installed plugin and reload the shell:
+
+```bash
+bin/update.sh
+```
+
 ## Token
 
 1. Open [ailiak.com](https://ailiak.com) → Studio → Tokens
@@ -35,6 +41,9 @@ The token is stored in `~/.config/ailiak/omarchy-plugin` (mode 0600). The plugin
 | Input | Action |
 | --- | --- |
 | Left-click | Open or close the desk panel |
+| Space | Start or stop voice input, when the task field is not focused |
+| Alt+L | Switch to the next voice language |
+| / | Focus the task field, if it is not already focused |
 | Enter | New line in the task field |
 | Ctrl+Enter | Add the typed task |
 | Add | Add the typed task |

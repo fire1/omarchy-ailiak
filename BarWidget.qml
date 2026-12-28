@@ -81,8 +81,8 @@ BarWidget {
           anchors.centerIn: parent
           width: button.iconSize
           height: button.iconSize
-          source: Qt.resolvedUrl("assets/paper-plane.png")
-          sourceSize: Qt.size(Math.round(width * 2), Math.round(height * 2))
+          source: Qt.resolvedUrl("assets/paper-plane.svg")
+          sourceSize: Qt.size(Math.round(width), Math.round(height))
           fillMode: Image.PreserveAspectFit
           visible: false
         }
