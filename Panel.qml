@@ -658,6 +658,10 @@ Panel {
           }
 
           HoverHandler { id: composeHover }
+          PanelToolTip {
+            visible: composeHover.hovered && !composeArea.activeFocus
+            text: strings.t("tip.compose")
+          }
 
           Text {
             id: composeHighlight
@@ -738,6 +742,10 @@ Panel {
                   : Qt.darker(Commons.Color.popups.text, 1.45)
               }
               HoverHandler { id: helpHover }
+              PanelToolTip {
+                visible: helpHover.hovered
+                text: strings.t("tip.help")
+              }
               TapHandler {
                 onTapped: root.composeHelpOpen = !root.composeHelpOpen
               }
@@ -763,6 +771,10 @@ Panel {
                   implicitHeight: Math.max(Style.space(18), chipLabel.implicitHeight + Style.space(4))
 
                   HoverHandler { id: chipHover }
+                  PanelToolTip {
+                    visible: chipHover.hovered
+                    text: strings.t("tip." + modelData.helpKey)
+                  }
                   TapHandler { onTapped: contentRoot.insertCompose(modelData.insert) }
 
                   PlainText {
@@ -819,6 +831,12 @@ Panel {
                         : (micHover.hovered ? Commons.Color.accent : Qt.darker(Commons.Color.popups.text, 1.45))
                     }
                     HoverHandler { id: micHover }
+                    PanelToolTip {
+                      visible: micHover.hovered
+                      text: root.voicePhase === "recording" || root.voicePhase === "stopping"
+                        ? strings.t("tip.stop")
+                        : strings.t("tip.dictate")
+                    }
                     TapHandler { onTapped: contentRoot.toggleVoice() }
                   }
 
@@ -866,6 +884,10 @@ Panel {
                         : Qt.darker(Commons.Color.popups.text, 1.2)
                     }
                     HoverHandler { id: langHover }
+                    PanelToolTip {
+                      visible: langHover.hovered
+                      text: strings.t("tip.lang")
+                    }
                     TapHandler {
                       onTapped: {
                         if (root.voicePhase === "starting" || root.voicePhase === "stopping") return
@@ -911,6 +933,10 @@ Panel {
                   color: Commons.Color.background
                 }
                 HoverHandler { id: addHover }
+                PanelToolTip {
+                  visible: addHover.hovered
+                  text: strings.t("tip.add")
+                }
                 TapHandler {
                   enabled: contentRoot.canCompose
                   onTapped: contentRoot.submitComposeField()
@@ -945,6 +971,10 @@ Panel {
                   implicitHeight: Math.max(Style.space(18), tagLabel.implicitHeight + Style.space(4))
 
                   HoverHandler { id: tagHover }
+                  PanelToolTip {
+                    visible: tagHover.hovered
+                    text: strings.t("tip.insert")
+                  }
                   TapHandler {
                     onTapped: contentRoot.insertCompose(modelData.charAt(0) === "#" || modelData.charAt(0) === "+" || modelData.charAt(0) === "-"
                       ? modelData + " "
@@ -1004,6 +1034,11 @@ Panel {
                   color: Qt.darker(Commons.Color.popups.text, 1.3)
                 }
 
+                HoverHandler { id: helpCmdHover }
+                PanelToolTip {
+                  visible: helpCmdHover.hovered
+                  text: strings.t("tip." + modelData.helpKey)
+                }
                 TapHandler { onTapped: contentRoot.insertCompose(modelData.insert) }
               }
             }
@@ -1053,6 +1088,10 @@ Panel {
                   implicitHeight: Math.max(Style.space(18), knownTagLabel.implicitHeight + Style.space(4))
 
                   HoverHandler { id: knownTagHover }
+                  PanelToolTip {
+                    visible: knownTagHover.hovered
+                    text: strings.t("tip.insert")
+                  }
                   TapHandler { onTapped: contentRoot.insertCompose(modelData + " ") }
 
                   PlainText {
@@ -1176,6 +1215,10 @@ Panel {
                 color: Commons.Color.accent
               }
               HoverHandler { id: installHover }
+              PanelToolTip {
+                visible: installHover.hovered
+                text: strings.t("tip.install")
+              }
               TapHandler { onTapped: root.installVoiceLang() }
             }
           }
@@ -1345,6 +1388,10 @@ Panel {
                 implicitHeight: Math.max(Style.space(28), rowLabel.implicitHeight + Style.space(10))
 
                 HoverHandler { id: rowHover }
+                PanelToolTip {
+                  visible: rowHover.hovered
+                  text: strings.t("tip.done")
+                }
                 TapHandler {
                   onTapped: root.markDone(modelData.id)
                 }
@@ -1468,6 +1515,10 @@ Panel {
                       }
 
                       HoverHandler { id: dayHover }
+                      PanelToolTip {
+                        visible: dayHover.hovered
+                        text: strings.t("tip.day")
+                      }
                       TapHandler { onTapped: root.pickDay(modelData.key) }
                     }
                   }
